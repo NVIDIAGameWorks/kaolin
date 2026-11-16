@@ -34,6 +34,7 @@ CUDA_MIN_DRIVER = [
     "12.9": "575.57.08",
     "13.0": "580.95.05",
     "13.2": "595.58.03",
+    "13.4": "595.58.03",
 ]
 
 // Known-bad driver versions, keyed by the minimum CUDA major.minor where they break.
@@ -509,7 +510,9 @@ echo "Driver compat OK: cuda=\$CUDA need>=\$MIN have=\$DRV (max claimed: \$DRV_M
             sh 'lscpu'
             sh 'free -h --si'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -567,7 +570,9 @@ PYEOF
               }
             }
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -584,14 +589,29 @@ PYEOF
             export KAOLIN_TENSOR_IR_PATH=/mnt/data/tensor_ir/
             export KAOLIN_TEST_SCANNED_TOYS=1
             export KAOLIN_TEST_TENSOR_IR=1
-            pytest --durations=50 --import-mode=importlib -rs --cov=/kaolin/kaolin \
+            timeout -k 30 120m pytest --durations=50 --import-mode=importlib -rs --cov=/kaolin/kaolin \
                 --log-disable=PIL.PngImagePlugin \
                 --log-disable=PIL.TiffImagePlugin \
                 --log-disable=kaolin.rep.surface_mesh \
                 /kaolin/tests/python/
             '''
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
+          build_passed = false
+          echo e.toString()
+        }
+        try {
+          stage("TypeScript tests") {
+            // Framework-independent TS/Three.js unit tests (mocha + tsx). --no-open skips
+            // launching the HTML coverage report in a browser; --v (verbose) dumps
+            // the per-stage log to stdout so it shows up in the pipeline.
+            sh 'bash /kaolin/tools/linux/run_tests.sh ts --no-open --v'
+          }
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -606,187 +626,61 @@ PYEOF
               '''
             }
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
         // TUTORIALS
-        try {
-          stage("BBox Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython bbox_tutorial.ipynb'
+        // Notebooks are discovered at the controller level, one stage per notebook.
+        def excluded_notebooks = ['simulatable_3dgrut.ipynb']
+        // Optional per-notebook gate: a shell command, the notebook only gets a stage if it exits 0
+        // (probed here so the gate is visible in the pipeline structure, not buried in each stage's shell).
+        def notebook_gates = [
+          // Newton notebooks only run when the `newton` package is importable.
+          'newton_franka_coupling.ipynb': 'python -c "import newton"',
+          'newton_mpm_coupling_oneway.ipynb': 'python -c "import newton"',
+          'newton_rigidbody_coupling.ipynb': 'python -c "import newton"',
+        ]
+        def notebooks = sh(
+          script: "cd /kaolin && find examples -name '*.ipynb' -not -path '*ipynb_checkpoints*' | sort",
+          returnStdout: true).trim().split('\n')
+        for (nb in notebooks) {
+          def nb_path = nb.trim()
+          def nb_name = nb_path.tokenize('/').last()
+          def nb_dir = nb_path.take(nb_path.lastIndexOf('/'))
+          if (nb_name in excluded_notebooks) {
+            echo "Skipping excluded notebook ${nb_path}"
+            continue
           }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Camera and Rasterization Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython camera_and_rasterization.ipynb'
+          def gate = notebook_gates.get(nb_name)
+          if (gate && sh(script: gate, returnStatus: true) != 0) {
+            echo "Gate not satisfied (${gate}), skipping ${nb_path}"
+            continue
           }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("DIB-R Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython dibr_tutorial.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Diffuse lighting Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython diffuse_lighting.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("DMTet Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython dmtet_tutorial.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("GLTF Visualizer") {
-            sh 'cd /kaolin/examples/tutorial && ipython gltf_viz.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Interactive Visualizer") {
-            sh 'cd /kaolin/examples/tutorial && ipython interactive_visualizer.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Physics - Simplicits Mesh") {
-            sh 'cd /kaolin/examples/tutorial/physics/ && ipython simplicits_mesh.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Physics - Simplicits Gaussians Splatting") {
-            sh 'cd /kaolin/examples/tutorial/physics/ && ipython simplicits_gaussians_splatting.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Physics - Simulatable 3DGRUT - 3DGRUT") {
-            sh '''#!/bin/bash
-                  PYTHON_VERSION=`python --version`
-                  PYTHON_MINOR=`echo "$PYTHON_VERSION" | cut -d'.' -f2`
-                  if [[ "$PYTHON_MINOR" -ge "11" && "$PYTHON_MINOR" -lt "14" ]]; then
-                      git clone --recursive https://github.com/nv-tlabs/3dgrut -b v1.1.0 /tmp/3dgrut
-                      cd /tmp/3dgrut/ && MAX_JOBS=1 pip install -e .[dev,gui]
-                      # 3dgrut's JIT loader hardcodes -std=c++17 for nvcc, but torch>=2.14 headers
-                      # require C++20. Only bump when torch demands it (nvcc 11.x has no C++20).
-                      TORCH_INCLUDE=$(python -c "import torch, os; print(os.path.join(os.path.dirname(torch.__file__), 'include'))")
-                      if grep -q "C++20 or later" "$TORCH_INCLUDE/ATen/ATen.h"; then
-                          sed -i 's/"-std=c++17"/"-std=c++20"/' /tmp/3dgrut/threedgrut/utils/jit.py
-                      fi
-                      SLANGC_VERSION="2026.5.2"
-                      DOWNLOAD_URL="https://github.com/shader-slang/slang/releases/download/v${SLANGC_VERSION}/slang-${SLANGC_VERSION}-linux-x86_64.tar.gz"
-                      wget -O /tmp/$(basename $DOWNLOAD_URL) $DOWNLOAD_URL
-                      tar -xzf /tmp/$(basename $DOWNLOAD_URL) -C /usr/local/
-                      cd /kaolin/examples/tutorial/physics/ && ipython simulatable_3dgrut.ipynb
-                  fi
-            '''
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        // Newton notebooks only run when the `newton` package is importable.
-        // Probed once at the controller level so the gate is visible in the pipeline
-        // structure rather than buried in each stage's shell.
-        def newton_installed = (sh(script: 'python -c "import newton"', returnStatus: true) == 0)
-        if (newton_installed) {
           try {
-            stage("Physics - Newton Franka Coupling") {
-              sh 'cd /kaolin/examples/tutorial/physics/ && ipython newton_franka_coupling.ipynb'
+            stage("Notebook - " + nb_path.replaceFirst('^examples/', '').replaceFirst('\\.ipynb$', '')) {
+              sh """#!/bin/bash
+                set -e
+                cd /kaolin/${nb_dir} && timeout -k 30 30m ipython ${nb_name}
+              """
             }
-          } catch(e) {
+          } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+            throw e
+          } catch (e) {
             build_passed = false
             echo e.toString()
           }
-          try {
-            stage("Physics - Newton MPM Coupling Oneway") {
-              sh 'cd /kaolin/examples/tutorial/physics/ && ipython newton_mpm_coupling_oneway.ipynb'
-            }
-          } catch(e) {
-            build_passed = false
-            echo e.toString()
-          }
-          try {
-            stage("Physics - Newton Rigidbody Coupling") {
-              sh 'cd /kaolin/examples/tutorial/physics/ && ipython newton_rigidbody_coupling.ipynb'
-            }
-          } catch(e) {
-            build_passed = false
-            echo e.toString()
-          }
-        } else {
-          echo "newton not installed, skipping Newton tutorial stages"
-        }
-        try {
-          stage("Spherical Gaussian lighting Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython sg_specular_lighting.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Understanding SPCs Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython understanding_spcs_tutorial.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Working with meshes Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython working_with_meshes.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Nerfstudio Gsplat Interactive Visualizer") {
-            sh 'cd /kaolin/examples/tutorial && ipython nerfstudio_gsplat_interactive_visualizer.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
-        }
-        try {
-          stage("Working with Gaussian Splats Tutorial") {
-            sh 'cd /kaolin/examples/tutorial && ipython working_with_gaussians.ipynb'
-          }
-        } catch(e) {
-          build_passed = false
-          echo e.toString()
         }
         // RECIPES
         try {
           stage("SPC from Pointcloud Recipe") {
             sh 'cd /kaolin/examples/recipes/dataload/ && python spc_from_pointcloud.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -794,7 +688,9 @@ PYEOF
           stage("SPC Basics Recipe") {
             sh 'cd /kaolin/examples/recipes/spc/ && python spc_basics.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -802,7 +698,9 @@ PYEOF
           stage("Occupancy Sampling Recipe") {
             sh 'cd /kaolin/examples/recipes/preprocess/ && python occupancy_sampling.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -810,7 +708,9 @@ PYEOF
           stage("Fast Mesh Sampling Recipe") {
             sh 'cd /kaolin/examples/recipes/preprocess/ && python fast_mesh_sampling.py --shapenet-dir=/mnt/data/ci_shapenetv2/'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -818,7 +718,9 @@ PYEOF
           stage("SPC Dual Octree Recipe") {
             sh 'cd /kaolin/examples/recipes/spc/ && python spc_dual_octree.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -826,7 +728,9 @@ PYEOF
           stage("SPC Trilinear Interpolation Recipe") {
             sh 'cd /kaolin/examples/recipes/spc/ && python spc_trilinear_interp.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -834,7 +738,9 @@ PYEOF
           stage("SPC Convolution 3D Recipe") {
             sh 'cd /kaolin/examples/recipes/spc/ && python spc_conv3d_example.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }
@@ -842,7 +748,9 @@ PYEOF
           stage("Quaternions Recipe") {
             sh 'cd /kaolin/examples/recipes/math/ && python quaternions.py'
           }
-        } catch(e) {
+        } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+          throw e
+        } catch (e) {
           build_passed = false
           echo e.toString()
         }

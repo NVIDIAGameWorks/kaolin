@@ -37,9 +37,10 @@ LOCAL_GSPLATS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'i
 
 @pytest.fixture(scope="module")
 def gs_cam_cls():
-    if 'KAOLIN_TEST_GSPLATS_DIR' in os.environ:
-        shutil.copytree(os.environ['KAOLIN_TEST_GSPLATS_DIR'], LOCAL_GSPLATS_DIR,
-                        dirs_exist_ok=True)
+    gsplats_src_dir = os.environ.get('KAOLIN_TEST_GSPLATS_DIR')
+    use_src_dir = bool(gsplats_src_dir) and os.path.isdir(gsplats_src_dir)
+    if use_src_dir:
+        shutil.copytree(gsplats_src_dir, LOCAL_GSPLATS_DIR, dirs_exist_ok=True)
     else:
         repo = Repo.clone_from(
             url='https://github.com/graphdeco-inria/gaussian-splatting',
@@ -92,7 +93,7 @@ def gs_cam_cls():
                   or m == 'arguments' or m.startswith('arguments.')
                   or m.startswith('utils.')]:
         sys.modules.pop(_name, None)
-    if not 'KAOLIN_TEST_GSPLATS_DIR' in os.environ:
+    if not use_src_dir:
         shutil.rmtree(LOCAL_GSPLATS_DIR)
 
 class TestGsplats:

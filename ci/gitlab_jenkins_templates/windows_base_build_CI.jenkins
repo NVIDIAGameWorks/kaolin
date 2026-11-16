@@ -14,6 +14,8 @@ def cuda_version_url = [
     '12.9': 'https://developer.download.nvidia.com/compute/cuda/12.9.1/local_installers/cuda_12.9.1_576.57_windows.exe',
     '13.0': 'https://developer.download.nvidia.com/compute/cuda/13.0.2/local_installers/cuda_13.0.2_windows.exe',
     '13.2': 'https://developer.download.nvidia.com/compute/cuda/13.2.1/local_installers/cuda_13.2.1_windows.exe',
+    // Starting with 13.4 the Windows installer is named *_windows_x86_64.exe (an arm64 variant now exists)
+    '13.4': 'https://developer.download.nvidia.com/compute/cuda/13.4.3/local_installers/cuda_13.4.3_windows_x86_64.exe',
 ]
 
 docker_registry_server = targetImageTag.split(':')[0..1].join(':')
@@ -41,7 +43,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: vm-disk
-      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-win-2022-vm:v1
+      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-winjdk17-2022-vm:v2
       imagePullPolicy: IfNotPresent
       args:
         - /bin/busybox
@@ -61,7 +63,7 @@ spec:
           mountPath: /tmp/disk
   containers:
     - name: vm-cleaner
-      image: maven:3.6.3-jdk-11
+      image: maven:3.9-eclipse-temurin-17
       command: ["sh", "-c", "sleep infinity"]
       resources:
         requests:
@@ -150,6 +152,7 @@ spec:
       }
     }
 
+    try {
     node(VM_LABEL) {
         // Let's check we can connect with everything important
         stage('DNS Check') {
@@ -228,55 +231,22 @@ spec:
           throw e
         } // Try/Catch
       }
-stage('cleanup') {
-    podTemplate(
-        cloud: 'nvks-prod',
-        yaml: """
-apiVersion: v1
-kind: Pod
-spec:
-  restartPolicy: Never
-  containers:
-  - name: jnlp
-    image: jenkins/inbound-agent:4.11-1-jdk11  # ← correct image
-    resources:
-      requests:
-        memory: "256Mi"
-        cpu: "100m"
-  - name: vm-cleaner
-    image: maven:3.6.3-jdk-11               # ← maven goes here
-    command: ["sh", "-c", "sleep infinity"]
-    resources:
-      requests:
-        memory: "256Mi"
-        cpu: "100m"
-  nodeSelector:
-    kubernetes.io/os: linux
-    nvidia.com/node_type: builder
-"""
-    ) {
-        node(POD_LABEL) {
-            container('vm-cleaner') {
-                script {
-                    def jenkinsUrl = "https://prod.blsm.nvidia.com/kaolin-gitlab-ci"
-                    sh "curl -O ${jenkinsUrl}/jnlpJars/jenkins-cli.jar"
-                    withCredentials([usernamePassword(
-                        credentialsId: 'svc-blossom-creds',
-                        usernameVariable: 'USERNAME',
-                        passwordVariable: 'PASSWORD'
-                    )]) {
-                        sh """
-                            java -jar jenkins-cli.jar \
-                                -s ${jenkinsUrl} \
-                                -auth \$USERNAME:\$PASSWORD \
-                                delete-node ${VM_LABEL}
-                        """
-                    }
-                }
+    } finally {
+      stage('cleanup') {
+        container('vm-cleaner') {
+          script {
+            def jenkinsUrl = "${JENKINS_INSTANCE}"
+            def jenkinsCliJarUrl = "${jenkinsUrl}/jnlpJars/jenkins-cli.jar"
+            sh "curl -O ${jenkinsCliJarUrl} > /dev/null 2>&1"
+            withCredentials([usernamePassword(credentialsId: 'svc-blossom-creds', usernameVariable: 'USERNAME', passwordVariable: 'PASSWORD')]) {
+              sh "echo 'Running command with password ********'"
+
+              sh "java -jar jenkins-cli.jar -s ${jenkinsUrl} -auth ${USERNAME}:${PASSWORD} delete-node ${VM_LABEL}"
             }
+          }
         }
-    }
-}
+      }
     }
   }
+}
 }

@@ -46,8 +46,12 @@ RUN curl -o ~/miniconda.sh https://repo.anaconda.com/miniconda/Miniconda3-latest
 
 ENV PATH /opt/conda/bin:$PATH
 
-RUN /opt/conda/bin/conda install -y python=${PYTHON_VERSION} && \
+# Python lives in its own env: conda's base env (conda-content-trust, menuinst,
+# anaconda-channel-guide) has no builds for the newest Pythons, so installing
+# python=X into base fails to solve (e.g. 3.15).
+RUN /opt/conda/bin/conda create -y -p /opt/pyenv python=${PYTHON_VERSION} && \
     /opt/conda/bin/conda clean -ya
+ENV PATH /opt/pyenv/bin:$PATH
 RUN CUDA_MAJOR="$(echo ${CUDA_VERSION} | cut -d'.' -f1)" && \
     CUDA_MINOR="$(echo ${CUDA_VERSION} | cut -d'.' -f2)" && \
     CUDA_TAG="$(echo ${CUDA_MAJOR}${CUDA_MINOR})" && \
@@ -60,7 +64,7 @@ WORKDIR /tmp
 RUN curl -fsSL https://deb.nodesource.com/setup_16.x --insecure | bash - \
     && apt-get install -y nodejs
 
-RUN conda list > conda_build.txt
+RUN conda list -p /opt/pyenv > conda_build.txt
 
 ### Install Dash3D Requirements ###
 RUN npm install -g npm@8.5.4

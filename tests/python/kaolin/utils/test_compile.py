@@ -74,6 +74,6 @@ def test_no_warning_when_compile_available(monkeypatch):
     f = kal_compile.maybe_compile(fullgraph=True)(_func)
     with warnings.catch_warnings(record=True) as records:
         warnings.simplefilter('default')
-        f(torch.rand(10))
-    assert f is _func
+        x = torch.rand(10)
+        assert torch.equal(f(x), _func(x))
     assert len(_eager_warnings(records)) == 0

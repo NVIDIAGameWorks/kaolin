@@ -23,7 +23,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: vm-disk
-      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-win-2022-vm:v1
+      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-winjdk17-2022-vm:v2
       imagePullPolicy: IfNotPresent
       args:
         - /bin/busybox
@@ -43,7 +43,7 @@ spec:
           mountPath: /tmp/disk
   containers:
     - name: vm-cleaner
-      image: maven:3.6.3-jdk-11
+      image: maven:3.9-eclipse-temurin-17
       command: ["sh", "-c", "sleep infinity"]
       resources:
         requests:
@@ -111,6 +111,7 @@ spec:
 
 ''') {
   node(POD_LABEL) {
+    try {
     stage('Wait for VM node') {
       script {
           VM_LABEL = "${POD_LABEL}-VM"
@@ -132,7 +133,6 @@ spec:
       }
     }
 
-    try {
     node(VM_LABEL) {
         // Let's check we can connect with everything important
         stage('DNS Check') {
@@ -163,7 +163,7 @@ spec:
             powershell('Get-PSDrive')  // Needed?
         }
 
-        try {  // Tries the Build and times out if not successful
+        // Any failure (VM wait, DNS, build, launch) is caught by the outer try/catch.
           timeout(time: 300, unit: 'MINUTES') {
             stage('Checkout') {
               checkout([
@@ -243,28 +243,20 @@ spec:
               }
             }  // Docker withRegistry
           } // Timeout
-        } catch (e) {
-          // In case of build failure, we need to update the following tests as we won't run them.
-          if (buildWheel.toBoolean()) {
-            updateGitlabCommitStatus(name: "test-${configName}", state: 'canceled')
-          } else {
-            for (arch in archsToTest.split(';')) {
-              updateGitlabCommitStatus(name: "test-${configName}-${arch}", state: 'canceled')
-            }
-          }
-          throw e
-        } // Try/Catch
         stage("Launch tests") {
           jobMap = [:]
           if (buildWheel.toBoolean()) {
             jobMap["test"] = prepareWindowsWheelTestJob()
-          } //else { 
-          //  for (arch in archsToTest.split(';')) {
-          //    jobMap["${arch}"] = prepareWindowsTestJob(arch)
-          //  }
+          } else {
+            jobMap["test"] = prepareWindowsCudaTestJob()
+          }
           parallel jobMap
         }
       }
+    } catch (e) {
+      // The following tests won't run, so cancel their pending status.
+      updateGitlabCommitStatus(name: "test-${configName}", state: 'canceled')
+      throw e
     } finally {
       stage('cleanup') {
         container('vm-cleaner') {
@@ -281,6 +273,25 @@ spec:
         }
       }
     }
+    }
+  }
+}
+
+def prepareWindowsCudaTestJob() {
+  return {
+    stage("Test") {
+      build job: "windows_test_cuda_template_CI",
+      parameters: [
+        string(name: 'sourceBranch', value: "${sourceBranch}"),
+        string(name: 'configName', value: "${configName}"),
+        string(name: 'imageTag', value: "${targetImageTag}"),
+        string(name: 'commitHash', value: "${commitHash}")
+      ],
+      // This node doesn't need to be held while tests run.
+      wait: false,
+      // Success of this script depends only on successful build
+      // and launch of tests, not successful tests.
+      propagate: false
     }
   }
 }

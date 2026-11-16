@@ -31,7 +31,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: vm-disk
-      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-win-2022-vm:v1
+      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-winjdk17-2022-vm:v2
       imagePullPolicy: IfNotPresent
       args:
         - /bin/busybox

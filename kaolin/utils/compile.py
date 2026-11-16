@@ -46,7 +46,27 @@ def maybe_compile(func=None, **kwargs):
     if func is None:
         return _functools.partial(maybe_compile, **kwargs)
     if _compile_error is None:
-        return _torch.compile(func, **kwargs)
+        compiled = _torch.compile(func, **kwargs)
+        triton_missing = getattr(getattr(_torch, '_inductor', None), 'exc', None)
+        triton_missing = getattr(triton_missing, 'TritonMissing', None)
+        if triton_missing is None:
+            return compiled
+        use_eager = []
+
+        @_functools.wraps(func)
+        def compiled_wrapper(*args, **kw):
+            if use_eager:
+                return func(*args, **kw)
+            try:
+                return compiled(*args, **kw)
+            except triton_missing as e:
+                # CUDA inputs without a working triton (e.g. Windows): inductor cannot generate kernels.
+                use_eager.append(True)
+                _warnings.warn(f"torch.compile cannot run on this device ({e.__class__.__name__}), "
+                               f"{func.__module__}.{func.__qualname__} will run in eager mode and may be slower.")
+                return func(*args, **kw)
+
+        return compiled_wrapper
 
     @_functools.wraps(func)
     def wrapper(*args, **kw):

@@ -16,6 +16,11 @@ ENV IGNORE_TORCH_VER=${IGNORE_TORCH_VER}
 
 RUN conda install -y python=$Env:PYTHON_VERSION
 
+# git executable is required by GitPython (tests/python/kaolin/render/camera/test_gsplats_inria.py clones a repo).
+# conda installs it under miniconda3\Library\bin, which is already on PATH. conda-forge only: the default Anaconda
+# channels require a ToS acceptance that the base image in use may not have (CondaToSNonInteractiveError).
+RUN conda install -y --override-channels -c conda-forge git
+
 # NOTE: update the install list (2 lines here) if SSL_CERTIFICATE errors crop up to pip install the related dependency
 RUN $cudaDir = Get-ChildItem -Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\' -Directory | Select-Object -First 1 -ExpandProperty Name; \
     if (-not $cudaDir) { throw 'No CUDA installation found' }; \
@@ -45,7 +50,20 @@ SHELL ["cmd", "/S", "/C"]
 
 RUN "C:\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=%MSVC_VER_PREFIX% && \
     set DISTUTILS_USE_SDK=1 && \
+    set MAX_JOBS=4 && \
     pip install -v --no-build-isolation -e .
+
+# nvdiffrast (rasterization backend for kaolin.render and the camera_and_rasterization tutorial). Built from source against the
+# installed torch; needs the MSVC environment like the kaolin build above. CUDA 13.x's CCCL refuses MSVC's traditional
+# preprocessor, hence /Zc:preprocessor. Only for CUDA images.
+RUN if "%FORCE_CUDA%"=="1" ( \
+        "C:\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=%MSVC_VER_PREFIX% && \
+        set DISTUTILS_USE_SDK=1 && \
+        set MAX_JOBS=4 && \
+        set "NVCC_APPEND_FLAGS=-Xcompiler /Zc:preprocessor" && \
+        for /f "delims=" %a in ('python tools\get_nvdiffrast_compatible_arch.py') do set "TORCH_CUDA_ARCH_LIST=%a" && \
+        pip install -v --no-build-isolation https://github.com/NVlabs/nvdiffrast/archive/refs/heads/main.zip \
+    )
 
 # fix for paging memory issue on CI machines
 #   see: https://gist.github.com/cobryan05/7d1fe28dd370e110a372c4d268dcb2e5

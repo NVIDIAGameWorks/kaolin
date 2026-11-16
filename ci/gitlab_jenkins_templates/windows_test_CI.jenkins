@@ -108,55 +108,63 @@ spec:
             Expand-Archive c:\\kaolin\\examples\\samples\\rendered_clock.zip c:\\kaolin\\examples\\samples
           '''
         }
-        stage("DIB-R Tutorial") {
-          catchError(stageResult: "failure") {
-            powershell '''
-              cd c:\\kaolin\\examples\\tutorial
-              ipython dibr_tutorial.ipynb
-            '''          
+        // Notebooks are discovered at the controller level, one stage per notebook.
+        // Discovery is recursive under examples/ (includes tutorial/physics).
+        def excluded_notebooks = ['simulatable_3dgrut.ipynb']
+        // Optional per-notebook gate: a PowerShell command; the notebook only gets a stage if it exits 0
+        // (probed here so the gate is visible in the pipeline structure, not buried in each stage's shell).
+        def notebook_gates = [
+          // Newton notebooks only run when the `newton` package is importable.
+          'newton_franka_coupling.ipynb': 'python -c "import newton"',
+          'newton_mpm_coupling_oneway.ipynb': 'python -c "import newton"',
+          'newton_rigidbody_coupling.ipynb': 'python -c "import newton"',
+          // gsplat notebooks only run when `gsplat` is importable (excluded on Windows in ci_requirements.txt).
+          'nerfstudio_gsplat_interactive_visualizer.ipynb': 'python -c "import gsplat"',
+          'simplicits_gaussians_splatting.ipynb': 'python -c "import gsplat"',
+          'working_with_gaussians.ipynb': 'python -c "import gsplat"',
+        ]
+        // Extra ipython flags for specific notebooks
+        def notebook_flags = ['understanding_spcs_tutorial.ipynb': '--matplotlib']
+        def notebooks = powershell(
+          script: """
+            \$root = 'c:\\kaolin\\examples'
+            Get-ChildItem \$root -Recurse -Filter *.ipynb |
+              Where-Object { \$_.FullName -notmatch 'ipynb_checkpoints' } |
+              ForEach-Object { \$_.FullName.Substring(\$root.Length + 1).Replace([char]92, '/') } |
+              Sort-Object
+          """,
+          returnStdout: true).trim().split(/\r?\n/)
+        for (nb in notebooks) {
+          def nb_path = nb.trim()
+          def nb_name = nb_path.tokenize('/').last()
+          def nb_dir = nb_path.take(nb_path.lastIndexOf('/')).replace('/', '\\')
+          if (!nb_name.endsWith('.ipynb')) {
+            continue
+          }
+          if (nb_name in excluded_notebooks) {
+            echo "Skipping excluded notebook ${nb_path}"
+            continue
+          }
+          def gate = notebook_gates.get(nb_name)
+          if (gate && powershell(script: "${gate}; exit \$LASTEXITCODE", returnStatus: true) != 0) {
+            echo "Gate not satisfied (${gate}), skipping ${nb_path}"
+            continue
+          }
+          def nb_flags = notebook_flags.get(nb_name, '')
+          stage("Notebook - " + nb_path.replaceFirst('\\.ipynb$', '')) {
+            catchError(stageResult: "failure") {
+              timeout(time: 30, unit: "MINUTES") {
+                powershell """
+                  cd c:\\kaolin\\examples\\${nb_dir}
+                  # CCCL (CUDA 13.x) refuses MSVC's traditional preprocessor; notebooks that JIT-build CUDA
+                  # extensions (gsplat) need the conforming one. nvcc reads NVCC_APPEND_FLAGS itself.
+                  \$env:NVCC_APPEND_FLAGS = '-Xcompiler /Zc:preprocessor'
+                  ipython ${nb_name} ${nb_flags}
+                """
+              }
+            }
           }
         }
-        stage("DMTet Tutorial") {
-          catchError(stageResult: "failure") {
-            powershell '''
-              cd c:\\kaolin\\examples\\tutorial
-              ipython dmtet_tutorial.ipynb
-            '''
-          }
-        }
-        stage("Understanding SPCs Tutorial") {
-          catchError(stageResult: "failure") {
-            powershell '''
-              cd c:\\kaolin\\examples\\tutorial
-              ipython understanding_spcs_tutorial.ipynb  --matplotlib
-            '''
-          }
-        }
-        stage("Diffuse lighting Tutorial") {
-          catchError(stageResult: "failure") {
-            powershell '''
-              cd c:\\kaolin\\examples\\tutorial
-              ipython diffuse_lighting.ipynb
-            '''
-          }
-        }
-        stage("Spherical Gaussian lighting Tutorial") {
-          catchError(stageResult: "failure") {
-            powershell '''
-              cd c:\\kaolin\\examples\\tutorial
-              ipython sg_specular_lighting.ipynb
-            '''
-          }
-        }
-        // requires nvdiffrast. not currently supported on Windows
-        // stage("Camera and Rasterization Tutorial") {
-        //   catchError(stageResult: "failure") {
-        //     powershell '''
-        //       cd c:\\kaolin\\examples\\tutorial
-        //       ipython camera_and_rasterization.ipynb
-        //     '''
-        //   }
-        // }
         stage("SPC from Pointcloud Recipe") {
           catchError(stageResult: "failure") {
             powershell '''
@@ -248,7 +256,7 @@ spec:
             timeout(time: 50, unit: "MINUTES") {
                 powershell '''
                 set CI=true
-                set KAOLIN_TEST_NVDIFFRAST=0
+                set KAOLIN_TEST_NVDIFFRAST=1
                 pytest -s /kaolin/tests/python/kaolin/render
               '''
             }
@@ -286,9 +294,9 @@ spec:
         }
         stage("Update build status") {
           // update build result gitlab status
-          //  catchError only updates the pipeline
-          if (currentBuild.getCurrentResult() == "FAILURE") {
-            error "Build failed. See logs..."
+          //  catchError only updates the pipeline (check != SUCCESS so ABORTED also fails GitLab)
+          if (currentBuild.getCurrentResult() != "SUCCESS") {
+            error "Build failed (${currentBuild.getCurrentResult()}). See logs..."
           }
         }
       }

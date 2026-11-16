@@ -42,6 +42,20 @@ SHELL ["cmd", "/S", "/C"]
 
 RUN for %f in (kaolin-*.whl) do pip install -v %f
 
+RUN pip install --upgrade ninja
+
+# nvdiffrast (rasterization backend for kaolin.render and the camera_and_rasterization tutorial). Built from source against the
+# installed torch; needs the MSVC environment like the kaolin build above. CUDA 13.x's CCCL refuses MSVC's traditional
+# preprocessor, hence /Zc:preprocessor. Only for CUDA images.
+RUN if "%FORCE_CUDA%"=="1" ( \
+        "C:\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=%MSVC_VER_PREFIX% && \
+        set DISTUTILS_USE_SDK=1 && \
+        set MAX_JOBS=4 && \
+        set "NVCC_APPEND_FLAGS=-Xcompiler /Zc:preprocessor" && \
+        for /f "delims=" %a in ('python tools\get_nvdiffrast_compatible_arch.py') do set "TORCH_CUDA_ARCH_LIST=%a" && \
+        pip install -v --no-build-isolation https://github.com/NVlabs/nvdiffrast/archive/refs/heads/main.zip \
+    )
+
 # fix for paging memory issue on CI machines
 #   see: https://gist.github.com/cobryan05/7d1fe28dd370e110a372c4d268dcb2e5
 RUN pip install pefile

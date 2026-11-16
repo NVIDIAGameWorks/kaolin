@@ -11,23 +11,15 @@ def defaultWheelsPythonVers = ['3.9', '3.10', '3.11', '3.12', '3.13']
 // (See: https://hub.docker.com/r/pytorch/pytorch/tags)
 def ubuntu_from_pytorch_configs = [
     [
-        // python: 3.10
-        'cudaVer': '11.8', 'cudnnVer': '9', 'torchVer': '2.5.1',
+        'cudaVer': '11.8', 'cudnnVer': '9', 'torchVer': '2.7.1',
         'archsToTest': 'MULTI'
     ],
     [
-        // python: 3.11
-        'cudaVer': '13.2', 'cudnnVer': '9', 'torchVer': '2.13.0',
-        'archsToTest': 'MULTI'
-    ],
-    [
-        // python: 3.11
-        'cudaVer': '13.2', 'cudnnVer': '9', 'torchVer': '2.14.0',
-        'archsToTest': 'MULTI'
-    ],
-    [
-        // python: 3.11
         'cudaVer': '13.2', 'cudnnVer': '9', 'torchVer': '2.14.1',
+        'archsToTest': 'MULTI'
+    ],
+    [
+        'cudaVer': '13.4', 'cudnnVer': '9', 'torchVer': '2.15.0',
         'archsToTest': 'MULTI'
     ],
 ]
@@ -50,22 +42,17 @@ def ubuntu_from_nvcr_configs = [
 def ubuntu_from_cuda_configs = [
     [
         'cudaVer': '11.8.0', 'cudnnVer': '8',
-        'pythonVer': '3.10', 'torchVer': '2.5.1',
-        'archsToTest': 'MULTI'
-    ],
-    [
-        'cudaVer': '13.2.1', 'cudnnVer': '',
-        'pythonVer': '3.14', 'torchVer': '2.13.0',
-        'archsToTest': 'MULTI'
-    ],
-    [
-        'cudaVer': '13.2.1', 'cudnnVer': '',
-        'pythonVer': '3.14', 'torchVer': '2.14.0',
+        'pythonVer': '3.10', 'torchVer': '2.7.1',
         'archsToTest': 'MULTI'
     ],
     [
         'cudaVer': '13.2.1', 'cudnnVer': '',
         'pythonVer': '3.14', 'torchVer': '2.14.1',
+        'archsToTest': 'MULTI'
+    ],
+    [
+        'cudaVer': '13.4.3', 'cudnnVer': '',
+        'pythonVer': '3.14', 'torchVer': '2.15.0',
         'archsToTest': 'MULTI'
     ],
 ]
@@ -74,16 +61,13 @@ def ubuntu_from_cuda_configs = [
 // (Use docker image ubuntu:18.04 as a base)
 def ubuntu_cpuonly_configs = [
     [
-        'pythonVer': '3.10', 'torchVer': '2.5.1',
-    ],
-    [
-        'pythonVer': '3.14', 'torchVer': '2.13.0',
-    ],
-    [
-        'pythonVer': '3.14', 'torchVer': '2.14.0',
+        'pythonVer': '3.10', 'torchVer': '2.7.1',
     ],
     [
         'pythonVer': '3.14', 'torchVer': '2.14.1',
+    ],
+    [
+        'pythonVer': '3.14', 'torchVer': '2.15.0',
     ],
 ]
 
@@ -563,17 +547,7 @@ def windows_from_server_configs = [
     //      two machines exist, only the TITAN RTX will pass tests
     [
         'cudaVer': '11.8',
-        'pythonVer': '3.10', 'torchVer': '2.5.1',
-        'archsToTest': ''
-    ],
-    [
-        'cudaVer': '13.2',
-        'pythonVer': '3.14', 'torchVer': '2.13.0',
-        'archsToTest': ''
-    ],
-    [
-        'cudaVer': '13.2',
-        'pythonVer': '3.14', 'torchVer': '2.14.0',
+        'pythonVer': '3.10', 'torchVer': '2.7.1',
         'archsToTest': ''
     ],
     [
@@ -581,9 +555,15 @@ def windows_from_server_configs = [
         'pythonVer': '3.14', 'torchVer': '2.14.1',
         'archsToTest': ''
     ],
+    [
+        'cudaVer': '13.4',
+        'pythonVer': '3.14', 'torchVer': '2.15.0',
+        'archsToTest': ''
+    ],
 ]
 
 def windows_base_configs = [
+/*
     [
         'cudaVer': '11.8',
     ],
@@ -607,6 +587,10 @@ def windows_base_configs = [
     ],
     [
         'cudaVer': '13.2',
+    ],
+*/
+    [
+        'cudaVer': '13.4',
     ],
 ]
 
@@ -952,9 +936,7 @@ def prepareWindowsCUDAJob(configName, cudaVer, pythonVer, torchVer, archsToTest,
   return {
     stage("${configName}") {
       updateGitlabCommitStatus(name: "build-${configName}", state: "pending")
-      if (buildWheel.toBoolean()) {
-        updateGitlabCommitStatus(name: "test-${configName}", state: "pending")
-      }
+      updateGitlabCommitStatus(name: "test-${configName}", state: "pending")
       def branchBaseImage = "${imageBaseTag}:windows-base-cuda${cudaVer}-${branchRef}"
       def masterBaseImage = "${imageBaseTag}:windows-base-cuda${cudaVer}-master"
       def windowsBaseImage
@@ -962,19 +944,31 @@ def prepareWindowsCUDAJob(configName, cudaVer, pythonVer, torchVer, archsToTest,
       def branchTag = "windows-base-cuda${cudaVer}-${branchRef}"
       withCredentials([usernamePassword(credentialsId: 'kaolin-gitlab-access-token-as-password',
                                         usernameVariable: 'REG_USER', passwordVariable: 'REG_PASS')]) {
-        def statusCode = sh(
-          script: """
-              TOKEN=\$(curl -s -u \$REG_USER:\$REG_PASS \
-                  'https://gitlab-master.nvidia.com/jwt/auth?service=container_registry&scope=repository:toronto_dl_lab/kaolin/kaolin:pull' \
-                  | sed 's/.*"token":"\\([^"]*\\)".*/\\1/')
-              curl -s -o /dev/null -w '%{http_code}' \
-                  -H "Authorization: Bearer \$TOKEN" \
-                  -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
-                  "https://gitlab-master.nvidia.com:5005/v2/toronto_dl_lab/kaolin/kaolin/manifests/windows-base-cuda${cudaVer}-${branchRef}"
-          """,
-          returnStdout: true
-        ).trim()
-        windowsBaseImage = (statusCode == '200') ? branchBaseImage : masterBaseImage
+        def hasTag = { tag ->
+          def statusCode = sh(
+            script: """
+                TOKEN=\$(curl -s -u \$REG_USER:\$REG_PASS \
+                    'https://gitlab-master.nvidia.com/jwt/auth?service=container_registry&scope=repository:toronto_dl_lab/kaolin/kaolin:pull' \
+                    | sed 's/.*"token":"\\([^"]*\\)".*/\\1/')
+                curl -s -o /dev/null -w '%{http_code}' \
+                    -H "Authorization: Bearer \$TOKEN" \
+                    -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+                    "https://gitlab-master.nvidia.com:5005/v2/toronto_dl_lab/kaolin/kaolin/manifests/${tag}"
+            """,
+            returnStdout: true
+          ).trim()
+          return statusCode == '200'
+        }
+        if (hasTag("windows-base-cuda${cudaVer}-${branchRef}")) {
+          windowsBaseImage = branchBaseImage
+        } else if (hasTag("windows-base-cuda${cudaVer}-master")) {
+          windowsBaseImage = masterBaseImage
+        } else {
+          updateGitlabCommitStatus(name: "build-${configName}", state: "canceled")
+          updateGitlabCommitStatus(name: "test-${configName}", state: "canceled")
+          error("No Windows base image for CUDA ${cudaVer}: neither ${branchBaseImage} nor ${masterBaseImage} exists. " +
+                "Push one with a '[push windows base]' commit.")
+        }
       }
 
       build job: "windows_build_template_CI",

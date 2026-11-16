@@ -26,7 +26,10 @@ from kaolin.utils.bundled_data import SCANNED_TOYS_PATH, SCANNED_TOYS_NAMES, dow
 from kaolin.utils.env_vars import KaolinTestEnvVars
 from kaolin.utils.testing import contained_torch_equal, with_seed
 
-import gsplat
+try:
+    import gsplat
+except ImportError:
+    gsplat = None
 
 TEST_SCANNED_TOYS = os.getenv(KaolinTestEnvVars.TEST_SCANNED_TOYS)
 
@@ -132,6 +135,10 @@ def _render_with_gsplats(gsmodel, cam_params):
     return render_colors, render_alphas
 
 
+@pytest.mark.skipif(
+    gsplat is None,
+    reason="gsplat is not installed.",
+)
 @pytest.mark.skipif(
     TEST_SCANNED_TOYS is None,
     reason="'KAOLIN_TEST_SCANNED_TOYS' environment variable is not set (will download files if needed).",

@@ -16,7 +16,6 @@
 
 import os
 import shutil
-import filecmp
 import warnings
 
 import torch
@@ -26,7 +25,7 @@ from pxr import Usd
 
 from kaolin.io import usd
 from kaolin.io.usd.pointcloud import pointcloud_return_type
-from kaolin.utils.testing import contained_torch_equal
+from kaolin.utils.testing import contained_torch_equal, file_contents_equal
 
 @pytest.fixture(scope='class')
 def out_dir():
@@ -82,7 +81,7 @@ class TestPointCloud:
         # Confirm exported USD matches golden file
         golden = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                               'samples/golden/pointcloud_GeomPoints.usda')
-        assert filecmp.cmp(golden, out_path)
+        assert file_contents_equal(golden, out_path)
 
     def test_export_single_instancer(self, out_dir, pointcloud):
         out_path = os.path.join(out_dir, 'pointcloud_instancer.usda')
@@ -91,7 +90,7 @@ class TestPointCloud:
         # Confirm exported USD matches golden file
         golden = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                               'samples/golden/pointcloud_PointInstancer.usda')
-        assert filecmp.cmp(golden, out_path)
+        assert file_contents_equal(golden, out_path)
 
     def test_export_multiple(self, out_dir, pointcloud):
         out_path = os.path.join(out_dir, 'pointclouds.usda')
@@ -241,7 +240,7 @@ class TestPointCloud:
         usd.export_pointcloud(points=pointcloud, file_path=out_path, scene_path=self.scene_path, overwrite=True)
         golden_path = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                                   'samples/golden/pointcloud_PointInstancer.usda')
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_full_file(self, out_dir, pointcloud):
         out_path = os.path.join(out_dir, 'exported_overwrite_full_file.usda')
@@ -250,7 +249,7 @@ class TestPointCloud:
         usd.export_pointcloud(points=pointcloud, file_path=out_path, scene_path=self.scene_path, overwrite=True)
         golden_path = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                                   'samples/golden/pointcloud_PointInstancer.usda')
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_voxelgrid(self, out_dir, pointcloud):
         out_path = os.path.join(out_dir, 'exported_overwrite_pointcloud.usda')
@@ -258,7 +257,7 @@ class TestPointCloud:
         usd.export_pointcloud(points=pointcloud, file_path=out_path, scene_path=self.scene_path, overwrite=True)
         golden_path = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                                   'samples/golden/pointcloud_PointInstancer.usda')
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_mesh(self, out_dir, pointcloud):
         out_path = os.path.join(out_dir, 'exported_overwrite_voxelgrid.usda')
@@ -266,7 +265,7 @@ class TestPointCloud:
         usd.export_pointcloud(points=pointcloud, file_path=out_path, scene_path=self.scene_path, overwrite=True)
         golden_path = os.path.join(out_dir, os.pardir, os.pardir, os.pardir, os.pardir, os.pardir,
                                   'samples/golden/pointcloud_PointInstancer.usda')
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_local_to_world_roundtrip(self, out_dir, pointcloud):
         """Exporting with a non-identity local_to_world and re-importing returns world-space points."""

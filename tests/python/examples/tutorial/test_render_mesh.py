@@ -59,18 +59,17 @@ class TestRenderMeshMain:
         include_bname = resolution == 512  # no need to test all permutations
 
         fname = data_path(f'{bname}.gltf')
-        args = f'--mesh_filename={fname} --resolution={resolution} --output_dir={out_dir}'
+        args = [f'--mesh_filename={fname}', f'--resolution={resolution}', f'--output_dir={out_dir}']
         if default_material is not None:
-            args += f' --use_default_material={default_material}'
+            args.append(f'--use_default_material={default_material}')
         if include_bname:
-            args += f' --base_name={bname}'
+            args.append(f'--base_name={bname}')
 
         # Check that the main function runs
         # Note: to run and capture output do:
         # pytest --capture=tee-sys tests/python/examples/
-        res = subprocess.run('cd {}; python examples/tutorial/render_mesh.py {}'.format(_root_dir, args),
-                             stderr=sys.stderr, stdout=sys.stdout,
-                             shell=True, check=True)
+        res = subprocess.run([sys.executable, os.path.join('examples', 'tutorial', 'render_mesh.py')] + args,
+                             stderr=sys.stderr, stdout=sys.stdout, cwd=_root_dir, check=True)
 
 
         # Dir now has output files

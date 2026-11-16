@@ -23,7 +23,7 @@ spec:
   restartPolicy: Never
   initContainers:
     - name: vm-disk
-      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-win-2019-vm:v1
+      image: urm.nvidia.com/sw-ipp-blossom-sre-docker-local/colossus-winjdk17-2022-vm:v2
       imagePullPolicy: IfNotPresent
       args:
         - /bin/busybox
@@ -43,7 +43,7 @@ spec:
           mountPath: /tmp/disk
   containers:
     - name: vm-cleaner
-      image: maven:3.6.3-jdk-11
+      image: maven:3.9-eclipse-temurin-17
       command: ["sh", "-c", "sleep infinity"]
       resources:
         requests:
@@ -110,6 +110,7 @@ spec:
     "nvidia.com/node_type": "builder"
 ''') {
   node(POD_LABEL) {
+    try {
     stage('Wait for VM node') {
       script {
           VM_LABEL = "${POD_LABEL}-VM"
@@ -163,7 +164,7 @@ spec:
       }
 
 
-      try {
+      // Any failure (VM wait, DNS, build, launch) is caught by the outer try/catch.
         timeout(time: 300, unit: 'MINUTES') {
           stage("Checkout") {
             checkout([
@@ -253,17 +254,6 @@ spec:
             }
           }
         }
-      } catch (e) {
-          // In case of build failure, we need to update the following tests as we won't run them.
-          if (buildWheel.toBoolean()) {
-            updateGitlabCommitStatus(name: "test-${configName}", state: 'canceled')
-          } else {
-            for (arch in archsToTest.split(';')) {
-              updateGitlabCommitStatus(name: "test-${configName}-${arch}", state: 'canceled')
-            }
-          }
-          throw e
-      }
       stage("Launch tests") {
         jobMap = [:]
         if (buildWheel.toBoolean()) {
@@ -273,6 +263,32 @@ spec:
         //    jobMap["${arch}"] = prepareWindowsTestJob(arch)
         //  }
         parallel jobMap
+      }
+    }
+    } catch (e) {
+      // The following tests won't run, so cancel their pending status.
+      if (buildWheel.toBoolean()) {
+        updateGitlabCommitStatus(name: "test-${configName}", state: 'canceled')
+      } else {
+        for (arch in archsToTest.split(';')) {
+          updateGitlabCommitStatus(name: "test-${configName}-${arch}", state: 'canceled')
+        }
+      }
+      throw e
+    } finally {
+      stage('cleanup') {
+        container('vm-cleaner') {
+          script {
+            def jenkinsUrl = "${JENKINS_INSTANCE}"
+            def jenkinsCliJarUrl = "${jenkinsUrl}/jnlpJars/jenkins-cli.jar"
+            sh "curl -O ${jenkinsCliJarUrl} > /dev/null 2>&1"
+            withCredentials([usernamePassword(credentialsId: 'svc-blossom-creds', usernameVariable: 'USERNAME', passwordVariable: 'PASSWORD')]) {
+              sh "echo 'Running command with password ********'"
+
+              sh "java -jar jenkins-cli.jar -s ${jenkinsUrl} -auth ${USERNAME}:${PASSWORD} delete-node ${VM_LABEL}"
+            }
+          }
+        }
       }
     }
   }

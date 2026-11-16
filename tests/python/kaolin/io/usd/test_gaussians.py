@@ -304,7 +304,7 @@ class TestGaussianExportImport:
                                    [0, 0, -2, 0],
                                    [0, 2, 0, 0],
                                    [0, 0, 0, 1]], dtype=torch.float32)
-        out_path = os.path.join(out_dir, 'gaussian_merged_transform.usdc')
+        out_path = os.path.join(out_dir, f'gaussian_merged_transform_{with_stage}.usdc')
         scene_path = '/World/Gaussians/gaussian_0'
 
         usd.export_gaussiancloud(
@@ -322,6 +322,7 @@ class TestGaussianExportImport:
         if with_stage:
             stage = Usd.Stage.Open(out_path)
             merged = usd.import_gaussiancloud(stage, scene_path)
+            del stage
         else:
             merged = usd.import_gaussiancloud(out_path, scene_path)
 
