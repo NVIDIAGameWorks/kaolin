@@ -1,3 +1,6 @@
 cython==0.29.37
 setuptools
-nodejs
+wheel
+packaging
+ninja
+# Install Node.js >= 25 and npm separately for the viewer build.

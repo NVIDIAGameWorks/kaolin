@@ -84,7 +84,6 @@ class CloudAbstraction(ABC):
     #     ...
 
 
-import gsplat
 import kaolin.render.camera.gsplats_nerfstudio
 
 class GaussianSplatInput(CloudAbstraction):
@@ -105,6 +104,7 @@ class GaussianSplatInput(CloudAbstraction):
         return self.gsmodel.positions.device
 
     def render(self, camera: Camera, render_passes=None):
+        import gsplat.rendering  # lazy -- not in all envs
         # This is RGB
         # TODO: use passes, implement other passes
         gsplat_cam_params = kaolin.render.camera.gsplats_nerfstudio.kaolin_camera_to_gsplat_nerfstudio(camera)
