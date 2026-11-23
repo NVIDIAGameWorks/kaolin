@@ -129,7 +129,8 @@ def create_stage(file_path, up_axis='Y'):
         >>> type(stage)
         <class 'pxr.Usd.Stage'>
     """
-    assert os.path.exists(os.path.dirname(file_path)), f'Directory {os.path.dirname(file_path)} not found.'
+    directory = os.path.dirname(os.path.abspath(file_path))
+    assert os.path.exists(directory), f'Directory {directory} not found.'
     layer = Sdf.Layer.Find(file_path)
     if layer:
         layer.Clear()

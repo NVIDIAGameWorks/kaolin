@@ -63,8 +63,8 @@ def set_local_to_world_transform(file_path_or_stage, prim_or_path, local_to_worl
         # Convert local_to_world tensor to Gf.Matrix4d (transpose back to USD convention)
         ltw_gf = Gf.Matrix4d(local_to_world.detach().T.cpu().numpy().tolist())
 
-        # local = parent_to_world_inv @ local_to_world
-        local_gf = parent_to_world.GetInverse() * ltw_gf
+        # USD matrices apply to row vectors: local_to_world = local * parent_to_world
+        local_gf = ltw_gf * parent_to_world.GetInverse()
 
         xform_op = UsdGeom.Xformable(prim).MakeMatrixXform()
         xform_op.Set(local_gf, time)

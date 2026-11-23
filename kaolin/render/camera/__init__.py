@@ -23,6 +23,7 @@ from .legacy import *
 from .raygen import *
 from .gsplats_inria import *
 from .gsplats_nerfstudio import *
+from .opencv import *
 from .polyscope import *
 from .trajectory import *
 

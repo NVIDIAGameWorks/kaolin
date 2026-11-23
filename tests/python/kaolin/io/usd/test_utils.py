@@ -66,6 +66,14 @@ class TestMisc:
     def voxelgrid(self, mesh):
         return TestVoxelGrid.make_voxelgrid(mesh)
 
+    def test_create_stage_in_current_directory(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        stage = usd.create_stage('stage_cwd.usda')
+        stage.Save()
+        assert os.path.exists(os.path.join(tmp_path, 'stage_cwd.usda'))
+        with pytest.raises(AssertionError, match='not found'):
+            usd.create_stage(os.path.join('missing_directory', 'stage.usda'))
+
     def test_get_authored_time_samples_untimed(self, out_dir, mesh, voxelgrid, pointcloud):
         out_path = os.path.join(out_dir, 'untimed.usda')
         stage = usd.create_stage(out_path)
