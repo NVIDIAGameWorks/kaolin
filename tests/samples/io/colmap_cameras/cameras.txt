@@ -1,0 +1,5 @@
+# Camera list with one line of data per camera:
+#   CAMERA_ID, MODEL, WIDTH, HEIGHT, PARAMS[]
+# Number of cameras: 2
+1 PINHOLE 640 480 500.0 510.0 324.5 236.25
+2 SIMPLE_RADIAL 320 200 250.0 160.0 100.0 0.05

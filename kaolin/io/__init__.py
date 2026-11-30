@@ -11,6 +11,7 @@ from . import shrec
 from . import utils
 from .mesh import import_mesh
 from .gaussians import import_gaussiancloud
+from .camera import import_cameras
 
 try:
     import pxr

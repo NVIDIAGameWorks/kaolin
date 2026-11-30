@@ -16,6 +16,7 @@
 import os
 import shutil
 
+import numpy as np
 import pytest
 import torch
 from pxr import Usd, UsdGeom, Gf
@@ -184,3 +185,40 @@ class TestLocalToWorldTransform:
             result = get_local_to_world_transform(file_path, '/World/Child')
 
         assert torch.allclose(result, target, atol=1e-5)
+
+    def test_set_nested_hierarchy_rotated_parent(self, with_stage, out_dir):
+        """Child under a rotated, scaled and translated parent: world transform is set correctly.
+
+        The parent maps a local point (x, y, z) to (2z + 1, 2y + 2, -2x + 3). Setting the child's world
+        transform to a rotation around z and a translation requires the local transform composing to it.
+        """
+        file_path = os.path.join(out_dir, f'test_set_nested_hierarchy_rotated_parent_{with_stage}.usda')
+        stage = kaolin.io.usd.create_stage(file_path)
+        parent = UsdGeom.Xform.Define(stage, '/World/Parent')
+        child = UsdGeom.Xform.Define(stage, '/World/Parent/Child')
+        parent.AddTranslateOp().Set(Gf.Vec3d(1, 2, 3))
+        parent.AddRotateYOp().Set(90.)
+        parent.AddScaleOp().Set(Gf.Vec3d(2, 2, 2))
+
+        target = torch.tensor([[0, -1, 0, 5],
+                               [1,  0, 0, 6],
+                               [0,  0, 1, 7],
+                               [0,  0, 0, 1]], dtype=torch.float64)
+        expected_local = torch.tensor([[0,    0,  -0.5, -2],
+                                       [0.5,  0,   0,    2],
+                                       [0,   -0.5, 0,    2],
+                                       [0,    0,   0,    1]], dtype=torch.float64)
+
+        if with_stage:
+            set_local_to_world_transform(stage, child.GetPrim(), target)
+        else:
+            stage.Save()
+            del stage
+            set_local_to_world_transform(file_path, '/World/Parent/Child', target)
+            stage = Usd.Stage.Open(file_path)
+        result = get_local_to_world_transform(stage, '/World/Parent/Child')
+        local = torch.tensor(np.array(UsdGeom.Xformable(
+            stage.GetPrimAtPath('/World/Parent/Child')).GetLocalTransformation())).T
+
+        assert torch.allclose(result, target, atol=1e-5)
+        assert torch.allclose(local, expected_local, atol=1e-5)

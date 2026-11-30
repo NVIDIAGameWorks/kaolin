@@ -30,6 +30,7 @@ and camera conventions in several popular codebases, including:
 * `nerfstudio gsplat <https://github.com/nerfstudio-project/gsplat>`_
 * `INRIA gaussian splats <https://github.com/graphdeco-inria/gaussian-splatting>`_
 * `polyscope <https://github.com/nmwsharp/polyscope>`_
+* `OpenCV <https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html>`_ (also the convention of COLMAP)
 
 Community contributions are welcome to expand this set.
 
@@ -39,6 +40,8 @@ Community contributions are welcome to expand this set.
 .. autofunction:: kaolin.render.camera.gsplat_inria_camera_to_kaolin
 .. autofunction:: kaolin.render.camera.kaolin_camera_to_polyscope
 .. autofunction:: kaolin.render.camera.polyscope_camera_to_kaolin
+.. autofunction:: kaolin.render.camera.kaolin_camera_to_opencv
+.. autofunction:: kaolin.render.camera.opencv_camera_to_kaolin
 
 
 Functions
@@ -58,7 +61,9 @@ Functions
        kaolin_camera_to_gsplat_nerfstudio,
        gsplat_nerfstudio_camera_to_kaolin,
        kaolin_camera_to_polyscope,
-       polyscope_camera_to_kaolin
+       polyscope_camera_to_kaolin,
+       kaolin_camera_to_opencv,
+       opencv_camera_to_kaolin
    :undoc-members:
    :show-inheritance:
 

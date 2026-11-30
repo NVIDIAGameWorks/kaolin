@@ -1,0 +1,10 @@
+# Image list with two lines of data per image:
+#   IMAGE_ID, QW, QX, QY, QZ, TX, TY, TZ, CAMERA_ID, NAME
+#   POINTS2D[] as (X, Y, POINT3D_ID)
+# Number of images: 3, mean observations per image: 1
+1 1.0 0.0 0.0 0.0 0.0 0.0 4.0 1 frame_b.png
+10.5 20.25 -1 30.0 40.0 7
+3 0.7071067811865476 0.0 0.7071067811865476 0.0 1.0 2.0 3.0 2 frame_c.png
+
+2 0.0 1.0 0.0 0.0 0.5 -1.0 2.0 1 frame_a.png
+1.0 2.0 3

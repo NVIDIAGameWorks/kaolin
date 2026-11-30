@@ -5,6 +5,7 @@ from .pointcloud import *
 from .transform import *
 from .voxelgrid import *
 from .gaussians import *
+from .camera import *
 from .subset import *
 from .physics_materials import *
 from .custom_schema import *
