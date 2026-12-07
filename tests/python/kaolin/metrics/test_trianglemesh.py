@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-21 NVIDIA CORPORATION & AFFILIATES.
+# Copyright (c) 2019,20-21,26 NVIDIA CORPORATION & AFFILIATES.
 # All rights reserved.
 
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -150,6 +150,73 @@ def test_triangle_distance(batch_size, num_points, num_faces, device, dtype):
     assert torch.allclose(dist, expected_dist)
     assert torch.equal(face_idx, expected_face_idx)
     assert torch.equal(dist_type, expected_dist_type)
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+@pytest.mark.parametrize('dtype', [torch.float, torch.double])
+@pytest.mark.parametrize('num_faces', [63, 64, 513, 1025])
+def test_triangle_distance_duplicate_faces_and_grad(dtype, num_faces):
+    # Seven points whose closest features cover all distance-type codes.
+    triangle = torch.tensor([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                            device='cuda', dtype=dtype)
+    points = torch.tensor([[0.25, 0.25, 1.], [-1., -1., 1.], [2., -1., 1.],
+                           [-1., 2., 1.], [0.5, -1., 1.], [1., 1., 1.],
+                           [-1., 0.5, 1.]], device='cuda', dtype=dtype)
+    barycentric = torch.tensor([[0.5, 0.25, 0.25], [1., 0., 0.], [0., 1., 0.],
+                                [0., 0., 1.], [0.5, 0.5, 0.], [0., 0.5, 0.5],
+                                [0.5, 0., 0.5]], device='cuda', dtype=dtype)
+    faces = (triangle + 100.).repeat(num_faces, 1, 1)
+    faces[1] = triangle
+    faces[2] = 0.  # a degenerate face between two equal nearest faces
+    faces[32] = triangle
+    faces[-1] = triangle
+    # A non-contiguous batch is supported when each item is contiguous.
+    pointclouds = points.repeat(4, 1, 1)[::2].requires_grad_()
+    face_vertices = faces.repeat(4, 1, 1, 1)[::2].requires_grad_()
+    dist, idx, dist_type = trianglemesh.point_to_mesh_distance(pointclouds, face_vertices)
+    residual = points - barycentric @ triangle
+    expected = residual.square().sum(-1).expand_as(dist)
+    torch.testing.assert_close(dist, expected)
+    assert torch.equal(idx, torch.ones_like(idx))
+    assert torch.equal(dist_type, torch.arange(7, device='cuda', dtype=torch.int).expand_as(dist_type))
+
+    grad = torch.arange(1, 15, device='cuda', dtype=dtype).reshape(7, 2).T
+    dist.backward(grad)
+    grad_points = 2 * residual * grad.unsqueeze(-1)
+    grad_faces = torch.zeros_like(face_vertices)
+    grad_faces[:, 1] = -torch.einsum('pv,bpc->bvc', barycentric, grad_points)
+    torch.testing.assert_close(pointclouds.grad, grad_points)
+    torch.testing.assert_close(face_vertices.grad, grad_faces)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+@pytest.mark.parametrize('dtype', [torch.float, torch.double])
+@pytest.mark.parametrize('num_points', [16384, 16385])
+def test_triangle_distance_point_dispatch_boundary(dtype, num_points):
+    triangle = torch.tensor([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                            device='cuda', dtype=dtype)
+    faces = (triangle + 100.).repeat(1, 64, 1, 1)
+    faces[:, 31] = triangle
+    faces[:, 32] = triangle
+    faces.requires_grad_()
+    points = torch.tensor([0.25, 0.25, 1.], device='cuda', dtype=dtype)
+    points = points.repeat(1, num_points, 1).requires_grad_()
+    dist, idx, dist_type = trianglemesh.point_to_mesh_distance(points, faces)
+    torch.testing.assert_close(dist, torch.ones_like(dist))
+    assert torch.equal(idx, torch.full_like(idx, 31))
+    assert torch.equal(dist_type, torch.zeros_like(dist_type))
+
+    # Sparse cotangent makes the reference independent of atomic sum order.
+    grad = torch.zeros_like(dist)
+    grad[:, -1] = 1.
+    dist.backward(grad)
+    expected_point_grad = torch.zeros_like(points)
+    expected_point_grad[:, -1, 2] = 2.
+    expected_face_grad = torch.zeros_like(faces)
+    expected_face_grad[:, 31, :, 2] = torch.tensor(
+        [-1., -0.5, -0.5], device='cuda', dtype=dtype)
+    torch.testing.assert_close(points.grad, expected_point_grad)
+    torch.testing.assert_close(faces.grad, expected_face_grad)
+
 
 @pytest.mark.parametrize('device, dtype', FLOAT_TYPES)
 class TestEdgeLength:
