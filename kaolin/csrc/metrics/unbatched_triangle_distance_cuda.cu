@@ -1,4 +1,4 @@
-// Copyright (c) 2021 NVIDIA CORPORATION & AFFILIATES.
+// Copyright (c) 2021,26 NVIDIA CORPORATION & AFFILIATES.
 // All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License")
@@ -234,6 +234,51 @@ __device__ __forceinline__ void compute_edge_backward(
 
 
 
+// Keep the same feature classification and float distance rounding in both
+// forward kernels (including for double inputs).
+template<typename scalar_t, typename vector_t>
+__device__ __forceinline__ float triangle_distance(
+    vector_t p, vector_t v1, vector_t v2, vector_t v3, int& dist_type) {
+  vector_t closest_point;
+  dist_type = 0;
+
+  vector_t e12 = v2 - v1;
+  vector_t e23 = v3 - v2;
+  vector_t e31 = v1 - v3;
+  vector_t normal = cross(v1 - v2, e31);
+  scalar_t uab = project_edge(v1, e12, p);
+  scalar_t uca = project_edge(v3, e31, p);
+  if (uca > 1 && uab < 0) {
+    closest_point = v1;
+    dist_type = 1;
+  } else {
+    scalar_t ubc = project_edge(v2, e23, p);
+    if (uab > 1 && ubc < 0) {
+      closest_point = v2;
+      dist_type = 2;
+    } else if (ubc > 1 && uca < 0) {
+      closest_point = v3;
+      dist_type = 3;
+    } else {
+      if (in_range(uab) && (is_not_above(v1, e12, normal, p))) {
+        closest_point = point_at(v1, e12, uab);
+        dist_type = 4;
+      } else if (in_range(ubc) && (is_not_above(v2, e23, normal, p))) {
+        closest_point = point_at(v2, e23, ubc);
+        dist_type = 5;
+      } else if (in_range(uca) && (is_not_above(v3, e31, normal, p))) {
+        closest_point = point_at(v3, e31, uca);
+        dist_type = 6;
+      } else {
+        closest_point = project_plane(v1, normal, p);
+        dist_type = 0;
+      }
+    }
+  }
+  vector_t dist_vec = p - closest_point;
+  return dot(dist_vec, dist_vec);
+}
+
 template<typename scalar_t, typename vector_t, int BLOCK_SIZE>
 __global__ void unbatched_triangle_distance_forward_cuda_kernel(
     const vector_t* points,
@@ -258,48 +303,10 @@ __global__ void unbatched_triangle_distance_forward_cuda_kernel(
       int best_dist_type = 0;
       scalar_t best_dist = INFINITY;
       for (int sub_face_idx = 0; sub_face_idx < num_faces_iter; sub_face_idx++) {
-        vector_t closest_point;
-        int dist_type = 0;
-
-        vector_t v1 = shm[sub_face_idx * 3];
-        vector_t v2 = shm[sub_face_idx * 3 + 1];
-        vector_t v3 = shm[sub_face_idx * 3 + 2];
-
-        vector_t e12 = v2 - v1;
-        vector_t e23 = v3 - v2;
-        vector_t e31 = v1 - v3;
-        vector_t normal = cross(v1 - v2, e31);
-        scalar_t uab = project_edge(v1, e12, p);
-        scalar_t uca = project_edge(v3, e31, p);
-        if (uca > 1 && uab < 0) {
-          closest_point = v1;
-          dist_type = 1;
-        } else {
-          scalar_t ubc = project_edge(v2, e23, p);
-          if (uab > 1 && ubc < 0) {
-            closest_point = v2;
-            dist_type = 2;
-          } else if (ubc > 1 && uca < 0) {
-            closest_point = v3;
-            dist_type = 3;
-          } else {
-            if (in_range(uab) && (is_not_above(v1, e12, normal, p))) {
-              closest_point = point_at(v1, e12, uab);
-              dist_type = 4;
-            } else if (in_range(ubc) && (is_not_above(v2, e23, normal, p))) {
-              closest_point = point_at(v2, e23, ubc);
-              dist_type = 5;
-            } else if (in_range(uca) && (is_not_above(v3, e31, normal, p))) {
-              closest_point = point_at(v3, e31, uca);
-              dist_type = 6;
-            } else {
-              closest_point = project_plane(v1, normal, p);
-              dist_type = 0;
-            }
-          }
-        }
-        vector_t dist_vec = p - closest_point;
-        float dist = dot(dist_vec, dist_vec);
+        int dist_type;
+        float dist = triangle_distance<scalar_t>(
+            p, shm[sub_face_idx * 3], shm[sub_face_idx * 3 + 1],
+            shm[sub_face_idx * 3 + 2], dist_type);
         if (sub_face_idx == 0 || best_dist > dist) {
           best_dist = dist;
           best_dist_type = dist_type;
@@ -313,6 +320,67 @@ __global__ void unbatched_triangle_distance_forward_cuda_kernel(
       }
     }
     __syncthreads();
+  }
+}
+
+// Cooperatively scan the faces of one point per warp when there are enough
+// faces to amortize the reduction. Preserve the existing 512-face tile order:
+// distance ties select the first face, and a NaN at the first face of a tile
+// prevents that tile from selecting another face.
+template<typename scalar_t, typename vector_t>
+__global__ void unbatched_triangle_distance_forward_warp_cuda_kernel(
+    const vector_t* points,
+    const vector_t* vertices,
+    int num_points,
+    int num_faces,
+    scalar_t* out_dist,
+    int64_t* out_closest_face_idx,
+    int* out_dist_type) {
+  constexpr int warp_size = 32;
+  constexpr int tile_size = 512;
+  const int lane = threadIdx.x % warp_size;
+  const int point_idx = blockIdx.x * (blockDim.x / warp_size) + threadIdx.x / warp_size;
+  if (point_idx >= num_points) return;
+
+  const vector_t p = points[point_idx];
+  float best_dist = INFINITY;
+  int best_face_idx = 0;
+  int best_dist_type = 0;
+  for (int start = 0; start < num_faces; start += tile_size) {
+    const int count = min(num_faces - start, tile_size);
+    float dist = INFINITY;
+    int face_idx = count;
+    int dist_type = 0;
+    for (int i = lane; i < count; i += warp_size) {
+      int type;
+      const vector_t* v = vertices + (start + i) * 3;
+      float candidate = triangle_distance<scalar_t>(p, v[0], v[1], v[2], type);
+      if (i == 0 || candidate < dist || (candidate == dist && i < face_idx)) {
+        dist = candidate;
+        face_idx = i;
+        dist_type = type;
+      }
+    }
+    for (int offset = warp_size / 2; offset > 0; offset /= 2) {
+      float other_dist = __shfl_down_sync(0xffffffff, dist, offset);
+      int other_idx = __shfl_down_sync(0xffffffff, face_idx, offset);
+      int other_type = __shfl_down_sync(0xffffffff, dist_type, offset);
+      if (other_dist < dist || (other_dist == dist && other_idx < face_idx)) {
+        dist = other_dist;
+        face_idx = other_idx;
+        dist_type = other_type;
+      }
+    }
+    if (start == 0 || dist < best_dist) {
+      best_dist = dist;
+      best_face_idx = start + face_idx;
+      best_dist_type = dist_type;
+    }
+  }
+  if (lane == 0) {
+    out_dist[point_idx] = best_dist;
+    out_closest_face_idx[point_idx] = best_face_idx;
+    out_dist_type[point_idx] = best_dist_type;
   }
 }
 
@@ -429,15 +497,32 @@ void unbatched_triangle_distance_forward_cuda_impl(
     using vector_t = ScalarTypeToVec3<scalar_t>::type;
     const at::cuda::OptionalCUDAGuard device_guard(at::device_of(points));
     auto stream = at::cuda::getCurrentCUDAStream();
-    unbatched_triangle_distance_forward_cuda_kernel<scalar_t, vector_t, 512><<<
-      num_blocks, num_threads, 0, stream>>>(
-        reinterpret_cast<vector_t*>(points.data_ptr<scalar_t>()),
-        reinterpret_cast<vector_t*>(face_vertices.data_ptr<scalar_t>()),
-        points.size(0),
-        face_vertices.size(0),
-        dist.data_ptr<scalar_t>(),
-        face_idx.data_ptr<int64_t>(),
-        dist_type.data_ptr<int32_t>());
+    // Keep the shared-memory scan for small meshes and large point clouds.
+    // The latter already expose abundant point-level parallelism.
+    if (face_vertices.size(0) >= 64 && num_points > 0 && num_points <= 16384) {
+      constexpr int warp_threads = 128;
+      constexpr int points_per_block = warp_threads / 32;
+      const int warp_blocks = (num_points + points_per_block - 1) / points_per_block;
+      unbatched_triangle_distance_forward_warp_cuda_kernel<scalar_t, vector_t><<<
+        warp_blocks, warp_threads, 0, stream>>>(
+          reinterpret_cast<vector_t*>(points.data_ptr<scalar_t>()),
+          reinterpret_cast<vector_t*>(face_vertices.data_ptr<scalar_t>()),
+          points.size(0),
+          face_vertices.size(0),
+          dist.data_ptr<scalar_t>(),
+          face_idx.data_ptr<int64_t>(),
+          dist_type.data_ptr<int32_t>());
+    } else {
+      unbatched_triangle_distance_forward_cuda_kernel<scalar_t, vector_t, 512><<<
+        num_blocks, num_threads, 0, stream>>>(
+          reinterpret_cast<vector_t*>(points.data_ptr<scalar_t>()),
+          reinterpret_cast<vector_t*>(face_vertices.data_ptr<scalar_t>()),
+          points.size(0),
+          face_vertices.size(0),
+          dist.data_ptr<scalar_t>(),
+          face_idx.data_ptr<int64_t>(),
+          dist_type.data_ptr<int32_t>());
+    }
     AT_CUDA_CHECK(cudaGetLastError());
   });
 }
