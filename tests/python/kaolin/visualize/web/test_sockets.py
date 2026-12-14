@@ -17,6 +17,7 @@
 
 import asyncio
 import copy
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -145,7 +146,17 @@ class TestRenderAdaptationIntegration(unittest.IsolatedAsyncioTestCase):
         self.normal = RemoteRenderingOptions('jpeg', 80, 1000, {'samples': 8})
         self.low = RemoteRenderingOptions('jpeg', 40, 400, {'samples': 2})
         self.high = RemoteRenderingOptions('png', 100, 2000, {'samples': 16})
-        self.render = Mock(return_value=torch.zeros((1, 1, 4)))
+
+        def _slow_render(*args, **kwargs):
+            # The handler times each render with time.monotonic() and the FPS
+            # estimate returns None when the total busy time is <= 0. A bare Mock
+            # returns instantly, and on Windows the clock is coarse (~16 ms), so the
+            # measured duration can be exactly 0 and `interactive_rendering_fps`
+            # would stay None. Sleeping makes the duration reliably measurable.
+            time.sleep(0.02)
+            return torch.zeros((1, 1, 4))
+
+        self.render = Mock(side_effect=_slow_render)
         self.handler = AnyRendererMessageHandler(
             self.render, device='cpu', tag_suffix='_test',
             rendering_options=self.normal, low_rendering_options=self.low,

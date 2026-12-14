@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import posixpath
 from PIL import Image
 import pytest
 import numpy as np
@@ -165,7 +166,7 @@ class TestTextureExporter:
     def test_defaults(self, out_dir, fox_img, toppings_img):
         export_fn = utils.TextureExporter(out_dir, 'textures')
         path_toppings = export_fn(toppings_img, 'image')
-        assert path_toppings == os.path.join('textures', 'image.png')
+        assert path_toppings == posixpath.join('textures', 'image.png')
         path_fox = export_fn(fox_img, 'image')  # should not overwrite
         assert path_fox != path_toppings
 
@@ -197,18 +198,18 @@ class TestTextureExporter:
                 check_allclose(img1, img2)
 
         path_fox = export_fn(fox_img, 'fox')  # rgb
-        assert path_fox == os.path.join(rel_dir, f'{prefix}fox{extension}')
+        assert path_fox == posixpath.join(rel_dir, f'{prefix}fox{extension}')
         _check_images_simiar(fox_img, utils.read_image(os.path.join(out_dir, path_fox)))
 
         if extension == '.jpg':
             with pytest.raises(Exception):  # toppings_img is rgbs
                 path_toppings = export_fn(toppings_img, 'pizza')  # cannot write RGBA with '.jpg' extension
             path_toppings = export_fn(toppings_img, 'pizza', extension='.png')
-            assert path_toppings == os.path.join(rel_dir, f'{prefix}pizza.png')
+            assert path_toppings == posixpath.join(rel_dir, f'{prefix}pizza.png')
             _check_images_simiar(toppings_img, utils.read_image(os.path.join(out_dir, path_toppings)))
         else:
             path_toppings = export_fn(toppings_img, 'pizza')
-            assert path_toppings == os.path.join(rel_dir, f'{prefix}pizza{extension}')
+            assert path_toppings == posixpath.join(rel_dir, f'{prefix}pizza{extension}')
             _check_images_simiar(toppings_img, utils.read_image(os.path.join(out_dir, path_toppings)))
 
     def test_checks_base_dir(self, out_dir, fox_img):
@@ -234,7 +235,7 @@ class TestTextureExporter:
         export_fn = utils.TextureExporter(out_dir, 'textures', overwrite_files=overwrite)
         fname = 'pretty_image'
         path1 = export_fn(fox_img, fname)
-        assert path1 == os.path.join('textures', f'{fname}.png')
+        assert path1 == posixpath.join('textures', f'{fname}.png')
         path2 = export_fn(toppings_img, fname)  # write with same basename
 
         if overwrite:

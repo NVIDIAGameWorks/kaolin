@@ -119,11 +119,11 @@ RUN Invoke-WebRequest $Env:CUDA_URL -OutFile $Env:CUDA_FILENAME -UseBasicParsing
     $p1 = Start-Process -FilePath $Env:CUDA_FILENAME -Wait -PassThru -ArgumentList (@('-s') + $components1); \
     Write-Host ('Exit code (no suffix): ' + $p1.ExitCode); \
     if ($p1.ExitCode -ne 0) { \
-        Write-Host '=== Try 2: _13.0.2 suffix ==='; \
-        $components2 = $components1 | ForEach-Object { $_ + '_13.0.2' }; \
+        Write-Host ('=== Try 2: _' + $Env:CUDA_VERSION + ' suffix ==='); \
+        $components2 = $components1 | ForEach-Object { $_ + '_' + $Env:CUDA_VERSION }; \
         Write-Host ($components2 -join ', '); \
         $p2 = Start-Process -FilePath $Env:CUDA_FILENAME -Wait -PassThru -ArgumentList (@('-s') + $components2); \
-        Write-Host ('Exit code (13.0.2): ' + $p2.ExitCode); \
+        Write-Host ('Exit code (versioned suffix): ' + $p2.ExitCode); \
         if ($p2.ExitCode -ne 0) { \
             Write-Host '=== Try 3: just install everything ==='; \
             $p3 = Start-Process -FilePath $Env:CUDA_FILENAME -Wait -PassThru -ArgumentList '-s'; \

@@ -11,7 +11,9 @@ plyfile
 gitpython
 wget
 polyscope>=2.2.0
-gsplat>=1.4.0
+# gsplat<=1.5.3 has no Windows wheels for our Python/torch matrix and its JIT CUDA build fails under MSVC
+# (-Wno-attributes -> D8021 on all CUDA versions, plus LNK1120 on CUDA 13.4 and CUB errors on CUDA 11.8).
+gsplat>=1.4.0  ; sys_platform != "win32"
 k3d
 newton[examples]==1.2.0  ; python_version > "3.10" and python_version < "3.14"
 # newton 1.2.0 reads warp.config.verbose, which warp-lang 1.18.0 removed.

@@ -1,0 +1,374 @@
+#!/usr/bin/env groovy
+
+// DRAFT: Windows GPU test job for the image built by windows_build_CI.
+// Runs the image directly as a pod container on Blossom's Windows GPU nodes
+// (cloud nvks-windows-nonqemu), modeled on the Blossom job `windows-gpu-sample`.
+// Not yet run on Jenkins. Open points are marked TODO(verify).
+//
+// Expected job parameters (same names as windows_wheels_CI): sourceBranch, configName, imageTag, commitHash
+// Optional parameter: targetNode ('any' | 'ipp1-0425' | 'ipp1-0428'), pins the pod to a GPU node.
+
+docker_registry_server = imageTag.split(':')[0..1].join(':')
+currentBuild.displayName = imageTag.split(':')[2]
+currentBuild.description = sourceBranch + ": " + commitHash
+// Explicitly set GIT_COMMIT so gitlabCommitStatus works on Jenkins Replay (no GitLab trigger context).
+env.GIT_COMMIT = commitHash
+
+def hostSelector = (params.targetNode && params.targetNode != 'any') ? "    kubernetes.io/hostname: ${params.targetNode}\n" : ''
+
+gitlabCommitStatus("test-${configName}") {
+
+podTemplate(cloud: 'nvks-windows-nonqemu', namespace: 'kaolin', slaveConnectTimeout: 3600, yaml: """
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    windows-stability-role: kaolin-windows-test
+spec:
+  serviceAccountName: kaolin-sa
+  # TODO(verify): gitlabcred must exist in namespace kaolin of this cloud (or be attached to kaolin-sa).
+  imagePullSecrets:
+  - name: gitlabcred
+  tolerations:
+  - key: nvidia.com/gpu.windows
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+  - key: node.kubernetes.io/unschedulable
+    operator: Exists
+    effect: NoSchedule
+  containers:
+  - name: jnlp
+    image: jenkins/inbound-agent:jdk17-windowsservercore-ltsc2022
+    imagePullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: "1"
+        memory: "2Gi"
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+    env:
+    - name: JENKINS_AGENT_WORKDIR
+      value: C:/Jenkins/agent
+    - name: K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    volumeMounts:
+    - name: pvc-data
+      mountPath: C:/pvc-data
+  - name: windows
+    image: ${imageTag}
+    imagePullPolicy: IfNotPresent
+    # Keep the container alive; Jenkins runs the stages inside it with container('windows').
+    command:
+    - ping
+    args:
+    - -t
+    - localhost
+    resources:
+      # GPU memory allocations count against this limit on WDDM (TITAN RTX has 24GiB VRAM + host RAM).
+      requests:
+        cpu: "4"
+        memory: "8Gi"
+      limits:
+        cpu: "8"
+        memory: "32Gi"
+        directx.microsoft.com/display: "1"
+    env:
+    - name: K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    volumeMounts:
+    - name: pvc-data
+      mountPath: C:/pvc-data
+  volumes:
+  - name: pvc-data
+    persistentVolumeClaim:
+      claimName: kaolin-pvc
+  nodeSelector:
+    kubernetes.io/os: windows
+    nvidia.com/gpu.windows: "true"
+    nvidia.com/node_type: gpu_tester
+${hostSelector}""") {
+  timeout(time: 4, unit: 'HOURS') {
+    node(POD_LABEL) {
+      container('windows') {
+        stage('Check cuda') {
+          // Driver DLLs (nvcuda.dll, nvml.dll, nvidia-smi.exe) are injected into System32 by the device plugin,
+          // no need to copy them from HostDriverStore like on the VM.
+          powershell '''
+            Write-Output "node=$env:K8S_NODE_NAME"
+            & "C:\\Windows\\System32\\nvidia-smi.exe"
+            if ($LASTEXITCODE -ne 0) { throw "nvidia-smi failed ($LASTEXITCODE)" }
+            python --version
+            python -c "import kaolin; print('kaolin', kaolin.__version__)"
+            python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda); assert torch.cuda.is_available(), 'torch.cuda.is_available() is False'; print(torch.cuda.get_device_name(0)); print((torch.ones(4, device='cuda') * 2).sum().item())"
+            if ($LASTEXITCODE -ne 0) { throw "torch CUDA check failed ($LASTEXITCODE)" }
+          '''
+        }
+        stage('Check mount') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              dir C:\\pvc-data
+            '''
+          }
+        }
+        stage('Fix paging memory') {
+          // addresses this error on Windows with pytorch consuming too much paging memory: https://stackoverflow.com/a/69489193
+          powershell '''
+            $torchLib = Join-Path (python -c "import os, torch; print(os.path.dirname(torch.__file__))") "lib"
+            python c:\\data\\fixNvPe.py --input="$torchLib\\*.dll"
+          '''
+        }
+        stage('Prepare data') {
+          powershell '''
+            Expand-Archive -Force c:\\kaolin\\examples\\samples\\rendered_clock.zip c:\\kaolin\\examples\\samples
+            # Git symlinks of tests/samples are checked out as small text files holding the target path on Windows:
+            # replace each of them with a copy of its target.
+            Get-ChildItem c:\\kaolin\\tests\\samples -Recurse -File | Where-Object { $_.Length -lt 300 } | ForEach-Object {
+              $content = (Get-Content -LiteralPath $_.FullName -Raw).Trim()
+              if ($content -match '^[^\\r\\n]+$' -and $content -match '^(\\.\\./|\\./)?[\\w./ -]+$') {
+                $target = Join-Path $_.DirectoryName $content
+                if (Test-Path -LiteralPath $target) {
+                  Remove-Item -LiteralPath $_.FullName
+                  Copy-Item -LiteralPath $target -Destination $_.FullName -Recurse
+                  Write-Host "Resolved link $($_.FullName) -> $content"
+                }
+              }
+            }
+          '''
+        }
+        stage('Install test deps') {
+          powershell '''
+            pip install -r c:\\kaolin\\tools\\ci_requirements.txt
+          '''
+        }
+        stage('Windows CUDA diagnostics') {
+          // Non-fatal: aggregates toolchain facts and a small compile matrix (cub segmented sort, the header the gsplat
+          // JIT build fails in on CUDA 11.8) so a single CI run answers the open questions.
+          catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+            powershell '''
+              $ErrorActionPreference = 'Continue'
+              $d = Join-Path $env:TEMP 'cuda_diag'
+              New-Item -ItemType Directory -Force $d | Out-Null
+
+              Write-Host '=== toolchain ==='
+              python --version
+              Write-Host ('MSVC_VER_PREFIX=' + $env:MSVC_VER_PREFIX + ' CUDA_PATH=' + $env:CUDA_PATH)
+              Get-ChildItem 'C:\\BuildTools\\VC\\Tools\\MSVC' -Directory | ForEach-Object { Write-Host ('installed MSVC toolset: ' + $_.Name) }
+              Write-Host 'cl.exe on PATH:'
+              where.exe cl
+              Write-Host 'nvcc on PATH:'
+              where.exe nvcc
+              nvcc --version
+              nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv
+
+              Write-Host '=== CUB / CCCL shipped with this CUDA ==='
+              foreach ($f in @('include\\cub\\version.cuh', 'include\\cccl\\cub\\version.cuh')) {
+                $p = Join-Path $env:CUDA_PATH $f
+                if (Test-Path $p) {
+                  Write-Host ('--- ' + $p)
+                  Select-String -Path $p -Pattern '#\\s*define\\s+CUB_VERSION\\b' | ForEach-Object { Write-Host $_.Line.Trim() }
+                } else {
+                  Write-Host ('(absent) ' + $p)
+                }
+              }
+              Write-Host ('CUB_HOME=' + $env:CUB_HOME)
+
+              Write-Host '=== env that the torch JIT / nvcc will see ==='
+              Get-ChildItem Env: | Where-Object { $_.Name -match '^(INCLUDE|LIB|VCINSTALLDIR|VCToolsVersion|VSCMD_VER|DISTUTILS_USE_SDK|CUDAHOSTCXX|NVCC_.*|TORCH_.*|CUDA_.*|MAX_JOBS|CC|CXX)$' } | ForEach-Object { Write-Host ($_.Name + '=' + $_.Value) }
+
+              Write-Host '=== which MSVC would torch JIT (setuptools _get_vc_env) use? ==='
+              python -c "import shutil; from setuptools._distutils import _msvccompiler as m; e = m._get_vc_env('x64'); print('JIT cl.exe:', shutil.which('cl', path=e.get('path', ''))); print('JIT vctoolsversion:', e.get('vctoolsversion')); print('JIT INCLUDE has 14.44:', '14.44' in e.get('include', ''))" 2>&1 | Select-Object -Last 4
+              Write-Host '=== python packages ==='
+              pip list 2>$null | Select-String -Pattern '^(torch|torchvision|gsplat|nvdiffrast|ninja|setuptools|numpy|warp-lang|kaolin)\\s'
+              python -c "import torch; from torch.utils.cpp_extension import CUDA_HOME; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'avail', torch.cuda.is_available(), 'CUDA_HOME', CUDA_HOME)"
+              python -c "import nvdiffrast.torch as n; print('nvdiffrast import OK', n.__file__)"
+
+              Write-Host '=== compile matrix: tiny .cu using cub segmented sort (the header gsplat fails in) ==='
+              $seg = Join-Path $d 'seg.cu'
+              Set-Content -Path $seg -Value @(
+                '#include <cub/device/device_segmented_sort.cuh>',
+                'void f(int* k, int* ko, int* off) { size_t b = 0; cub::DeviceSegmentedSort::SortKeys(nullptr, b, k, ko, 10, 2, off, off + 1); }',
+                'int main() { return 0; }')
+              $ctl = Join-Path $d 'ctl.cu'
+              Set-Content -Path $ctl -Value @(
+                '#include <cub/device/device_scan.cuh>',
+                '#include <cub/device/device_radix_sort.cuh>',
+                'int main() { return 0; }')
+
+              function Try-Compile($label, $src, $flags, $useVcvars) {
+                $cmd = 'nvcc -c "' + $src + '" -o "' + $d + '\\out.obj" ' + $flags
+                if ($useVcvars) {
+                  $cmd = 'call "C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvarsall.bat" x64 -vcvars_ver=' + $env:MSVC_VER_PREFIX + ' >nul && ' + $cmd
+                }
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $out = cmd /s /c ('"' + $cmd + ' 2>&1"')
+                $code = $LASTEXITCODE
+                Write-Host ('[{0}] exit={1} ({2:n0}s)' -f $label, $code, $sw.Elapsed.TotalSeconds)
+                $out | Select-String -Pattern 'error' | Select-Object -First 4 | ForEach-Object { Write-Host ('    ' + $_.Line.Trim()) }
+              }
+
+              $base = '-std=c++17 -Xcompiler /EHsc --expt-relaxed-constexpr'
+              Try-Compile 'control: scan+radix_sort (what kaolin uses), vcvars' $ctl $base $true
+              Try-Compile 'segsort, baseline flags, vcvars'                    $seg $base $true
+              Try-Compile 'segsort, baseline flags, pod env (as torch JIT)'    $seg $base $false
+              Try-Compile 'segsort, +/Zc:preprocessor, vcvars'                 $seg ($base + ' -Xcompiler /Zc:preprocessor') $true
+              Try-Compile 'segsort, -std=c++14, vcvars'                        $seg '-std=c++14 -Xcompiler /EHsc --expt-relaxed-constexpr' $true
+              Try-Compile 'segsort, +/Zc:__cplusplus, vcvars'                  $seg ($base + ' -Xcompiler /Zc:__cplusplus') $true
+              exit 0
+
+            '''
+          }
+        }
+        // Notebooks are discovered at the controller level, one stage per notebook.
+        // Discovery is recursive under examples/ (includes tutorial/physics).
+        def excluded_notebooks = ['simulatable_3dgrut.ipynb']
+        // Optional per-notebook gate: a PowerShell command; the notebook only gets a stage if it exits 0
+        // (probed here so the gate is visible in the pipeline structure, not buried in each stage's shell).
+        def notebook_gates = [
+          // Newton notebooks only run when the `newton` package is importable.
+          'newton_franka_coupling.ipynb': 'python -c "import newton"',
+          'newton_mpm_coupling_oneway.ipynb': 'python -c "import newton"',
+          'newton_rigidbody_coupling.ipynb': 'python -c "import newton"',
+          // gsplat notebooks only run when `gsplat` is importable (excluded on Windows in ci_requirements.txt).
+          'nerfstudio_gsplat_interactive_visualizer.ipynb': 'python -c "import gsplat"',
+          'simplicits_gaussians_splatting.ipynb': 'python -c "import gsplat"',
+          'working_with_gaussians.ipynb': 'python -c "import gsplat"',
+        ]
+        // Extra ipython flags for specific notebooks
+        def notebook_flags = ['understanding_spcs_tutorial.ipynb': '--matplotlib']
+        def notebooks = powershell(
+          script: """
+            \$root = 'c:\\kaolin\\examples'
+            Get-ChildItem \$root -Recurse -Filter *.ipynb |
+              Where-Object { \$_.FullName -notmatch 'ipynb_checkpoints' } |
+              ForEach-Object { \$_.FullName.Substring(\$root.Length + 1).Replace([char]92, '/') } |
+              Sort-Object
+          """,
+          returnStdout: true).trim().split(/\r?\n/)
+        for (nb in notebooks) {
+          def nb_path = nb.trim()
+          def nb_name = nb_path.tokenize('/').last()
+          def nb_dir = nb_path.take(nb_path.lastIndexOf('/')).replace('/', '\\')
+          if (!nb_name.endsWith('.ipynb')) {
+            continue
+          }
+          if (nb_name in excluded_notebooks) {
+            echo "Skipping excluded notebook ${nb_path}"
+            continue
+          }
+          def gate = notebook_gates.get(nb_name)
+          if (gate && powershell(script: "${gate}; exit \$LASTEXITCODE", returnStatus: true) != 0) {
+            echo "Gate not satisfied (${gate}), skipping ${nb_path}"
+            continue
+          }
+          def nb_flags = notebook_flags.get(nb_name, '')
+          stage("Notebook - " + nb_path.replaceFirst('\\.ipynb$', '')) {
+            catchError(stageResult: 'FAILURE') {
+              timeout(time: 30, unit: 'MINUTES') {
+                powershell """
+                  cd c:\\kaolin\\examples\\${nb_dir}
+                  # CCCL (CUDA 13.x) refuses MSVC's traditional preprocessor; notebooks that JIT-build CUDA
+                  # extensions (gsplat) need the conforming one. nvcc reads NVCC_APPEND_FLAGS itself.
+                  \$env:NVCC_APPEND_FLAGS = '-Xcompiler /Zc:preprocessor'
+                  # pip builds of sdists (imgui-bundle for newton) fail with WinError 206 under the long default TEMP
+                  # (C:\\Users\\ContainerAdministrator\\AppData\\Local\\Temp); use a short one.
+                  \$env:TEMP = 'C:\\t'; \$env:TMP = 'C:\\t'; New-Item -ItemType Directory -Force 'C:\\t' | Out-Null
+                  \$env:MPLBACKEND = 'agg'
+                  ipython ${nb_name} ${nb_flags}
+                """
+              }
+            }
+          }
+        }
+        stage('SPC from Pointcloud Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\dataload
+              python spc_from_pointcloud.py
+            '''
+          }
+        }
+        stage('SPC Basics Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\spc
+              python spc_basics.py
+            '''
+          }
+        }
+        stage('Occupancy Sampling Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\preprocess
+              python occupancy_sampling.py
+            '''
+          }
+        }
+        stage('Fast Mesh Sampling Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\preprocess
+              # TODO(verify): the ShapeNet subset used to live on the PVC at c:/mnt/data/ci_shapenetv2/, now mounted at C:/pvc-data.
+              python fast_mesh_sampling.py --shapenet-dir=C:/pvc-data/data/ci_shapenetv2/
+            '''
+          }
+        }
+        stage('SPC Dual Octree Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\spc
+              python spc_dual_octree.py
+            '''
+          }
+        }
+        stage('SPC Trilinear Interpolation Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\spc
+              python spc_trilinear_interp.py
+            '''
+          }
+        }
+        stage('SPC Convolution 3D Recipe') {
+          catchError(stageResult: 'FAILURE') {
+            powershell '''
+              cd c:\\kaolin\\examples\\recipes\\spc
+              python spc_conv3d_example.py
+            '''
+          }
+        }
+        // Env vars go through withEnv (the old `set CI=true` was cmd syntax and had no effect in PowerShell).
+        // Same pytest flags as windows_wheels_CI so the two jobs report alike.
+        stage('Pytest') {
+          catchError(stageResult: 'FAILURE', buildResult: 'FAILURE') {
+            // KAOLIN_TEST_NVDIFFRAST=1: nvdiffrast is installed in the Windows image (tools/windows/Dockerfile.install*).
+            // PYTHONPATH: multiprocessing spawn workers (Windows) must be able to import the `tests` package that
+            // pytest's importlib mode registers; the workspace cwd is not the repo, so point it at c:\kaolin.
+            // MPLBACKEND=Agg: no display in the container, the default tkagg backend crashes in the visualize tests.
+            // KAOLIN_TEST_GSPLATS_DIR: local gaussian-splatting checkout on the PVC (same as /mnt/gsplats on Ubuntu),
+            // avoids cloning from GitHub at test time.
+            withEnv(['CI=true', 'KAOLIN_TEST_NVDIFFRAST=1', 'KAOLIN_TEST_GSPLATS_DIR=C:\\pvc-data\\gsplats', 'PYTHONPATH=c:\\kaolin', 'MPLBACKEND=Agg']) {
+              powershell """
+                pytest --durations=50 --import-mode=importlib -rs --log-disable=PIL.PngImagePlugin --log-disable=PIL.TiffImagePlugin --log-disable=kaolin.rep.surface_mesh c:/kaolin/tests/python/
+                if (\$LASTEXITCODE -ne 0) { throw "pytest failed (\$LASTEXITCODE)" }
+              """
+            }
+          }
+        }
+        stage('Update build status') {
+          // catchError only marks the stage; fail the build so the GitLab status reflects it (including ABORTED).
+          if (currentBuild.getCurrentResult() != 'SUCCESS') {
+            error "Build failed (${currentBuild.getCurrentResult()}). See logs..."
+          }
+        }
+      }
+    }
+  }
+}
+
+}  // gitlabCommitStatus

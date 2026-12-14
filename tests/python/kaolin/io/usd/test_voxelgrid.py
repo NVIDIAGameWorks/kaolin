@@ -15,7 +15,6 @@
 
 import os
 import shutil
-import filecmp
 import random
 
 import torch
@@ -24,6 +23,7 @@ import pytest
 from pxr import Usd
 
 from kaolin.io import usd, obj
+from kaolin.utils.testing import file_contents_equal
 from kaolin.ops.conversions import trianglemeshes_to_voxelgrids
 
 
@@ -68,7 +68,7 @@ class TestVoxelGrid:
         usd.export_voxelgrid(file_path=out_path, voxelgrid=voxelgrid, scene_path=self.scene_path)
 
         # Confirm exported USD matches golden file
-        assert filecmp.cmp(golden_path, out_path)
+        assert file_contents_equal(golden_path, out_path)
 
     def test_export_multiple(self, out_dir, voxelgrid):
         out_path = os.path.join(out_dir, 'voxelgrids.usda')
@@ -111,23 +111,23 @@ class TestVoxelGrid:
         out_path = os.path.join(out_dir, 'exported_twice.usda')
         usd.export_voxelgrid(out_path, voxelgrid=(torch.rand(32, 32, 32) > 0.7))
         usd.export_voxelgrid(out_path, voxelgrid=voxelgrid, scene_path=self.scene_path, overwrite=True)
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_full_file(self, out_dir, voxelgrid, golden_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_full_file.usda')
         usd.export_voxelgrids(out_path, voxelgrids=[voxelgrid for _ in range(self.num_multiple)])
         usd.export_voxelgrid(out_path, voxelgrid=voxelgrid, scene_path=self.scene_path, overwrite=True)
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_pointcloud(self, out_dir, voxelgrid, golden_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_pointcloud.usda')
         usd.export_pointcloud(out_path, points=torch.rand((100, 3)))
         usd.export_voxelgrid(out_path, voxelgrid=voxelgrid, scene_path=self.scene_path, overwrite=True)
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 
     def test_export_overwrite_mesh(self, out_dir, mesh, voxelgrid, golden_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_voxelgrid.usda')
         usd.export_mesh(out_path, vertices=mesh.vertices, faces=mesh.faces)
         usd.export_voxelgrid(out_path, voxelgrid=voxelgrid, scene_path=self.scene_path, overwrite=True)
-        assert filecmp.cmp(out_path, golden_path)
+        assert file_contents_equal(out_path, golden_path)
 

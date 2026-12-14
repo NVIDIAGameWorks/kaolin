@@ -17,7 +17,6 @@
 import os
 import shutil
 import glob
-import filecmp
 
 import torch
 import pytest
@@ -148,7 +147,7 @@ class TestMeshes:
         stage = usd.export_mesh(out_path, scene_paths[0], mesh.vertices, mesh.faces)
 
         # Check against golden usd file path
-        assert filecmp.cmp(mesh_path, out_path)
+        assert file_contents_equal(mesh_path, out_path)
         #assert open(mesh_path).read() == open(out_path).read()
 
     @pytest.mark.parametrize('input_stage', [False, True])
@@ -359,7 +358,7 @@ class TestMeshes:
         usd.export_mesh(out_path, '/World/Rocket', vertices=mesh['/Root/Rocket'].vertices, faces=mesh['/Root/Rocket'].faces, overwrite=True)
 
         # Confirm exported USD matches golden file
-        assert filecmp.cmp(homogenized_golden_path, out_path)
+        assert file_contents_equal(homogenized_golden_path, out_path)
         #assert open(homogenized_golden_path).read() == open(out_path).read()
 
     @pytest.mark.parametrize('use_triangulate_shortcut', [True, False])
@@ -382,7 +381,7 @@ class TestMeshes:
         usd.export_mesh(out_path, '/World/Rocket', vertices=mesh.vertices, faces=mesh.faces, overwrite=True)
 
         # Confirm exported USD matches golden file
-        assert filecmp.cmp(homogenized_golden_path, out_path)
+        assert file_contents_equal(homogenized_golden_path, out_path)
         #assert open(homogenized_golden_path).read() == open(out_path).read()
 
     @pytest.mark.parametrize('input_stage', [False, True])
@@ -655,7 +654,7 @@ class TestMeshes:
         usd.export_mesh(out_path, vertices=mesh.vertices + 10., faces=mesh.faces)
         usd.export_mesh(out_path, vertices=mesh.vertices, faces=mesh.faces,
                         overwrite=True)
-        assert filecmp.cmp(out_path, golden_overwrite_path)
+        assert file_contents_equal(out_path, golden_overwrite_path)
 
     def test_export_overwrite_full_file(self, out_dir, mesh, golden_overwrite_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_full_file.usda')
@@ -664,21 +663,21 @@ class TestMeshes:
                           faces=[mesh.faces, mesh.faces])
         usd.export_mesh(out_path, vertices=mesh.vertices, faces=mesh.faces,
                         overwrite=True)
-        assert filecmp.cmp(out_path, golden_overwrite_path)
+        assert file_contents_equal(out_path, golden_overwrite_path)
 
     def test_export_overwrite_pointcloud(self, out_dir, mesh, golden_overwrite_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_pointcloud.usda')
         usd.export_pointcloud(out_path, points=torch.rand((100, 3)))
         usd.export_mesh(out_path, vertices=mesh.vertices, faces=mesh.faces,
                         overwrite=True)
-        assert filecmp.cmp(out_path, golden_overwrite_path)
+        assert file_contents_equal(out_path, golden_overwrite_path)
 
     def test_export_overwrite_voxelgrid(self, out_dir, mesh, golden_overwrite_path):
         out_path = os.path.join(out_dir, 'exported_overwrite_voxelgrid.usda')
         usd.export_voxelgrid(out_path, voxelgrid=(torch.rand(32, 32, 32) > 0.7))
         usd.export_mesh(out_path, vertices=mesh.vertices, faces=mesh.faces,
                         overwrite=True)
-        assert filecmp.cmp(out_path, golden_overwrite_path)
+        assert file_contents_equal(out_path, golden_overwrite_path)
 
     @pytest.mark.parametrize('input_stage', [False, True])
     def test_import_st_indices_facevarying(self, out_dir, mesh, input_stage):

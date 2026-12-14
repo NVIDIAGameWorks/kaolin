@@ -273,7 +273,7 @@ class TestOptionSpec:
             (annotated_types.Interval(gt=0, lt=10),),
         ):
             spec = OptionSpec.from_annotated_field(
-                'size', Annotated[int, *metadata, annotated_types.MultipleOf(2)], default=4)
+                'size', Annotated[(int,) + metadata + (annotated_types.MultipleOf(2),)], default=4)
             assert spec.as_dict() == {
                 'name': 'size', 'kind': 'int', 'default': 4, 'min': 0, 'max': 10, 'step': 2}
 
