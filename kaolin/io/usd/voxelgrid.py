@@ -232,7 +232,7 @@ def export_voxelgrids(file_path, voxelgrids, scene_paths=None, times=None, overw
     Args:
         file_path (str): Path to usd file (\*.usd, \*.usda).
         voxelgrids (list of torch.BoolTensor): List of binary voxelgrid(s) of shape ``(N, N, N)``.
-        scene_path (list of str, optional): Absolute path(s) of voxelgrid within the USD file scene.
+        scene_paths (list of str, optional): Absolute path(s) of voxelgrid within the USD file scene.
             Must be a valid Sdf.Path. If no path is provided, a default path is used.
         times (list of int): Positive integers defining the time at which the supplied parameters correspond to.
         overwrite (bool): If True, overwrite existing .usda. If False (default) raise an error if files already exists.

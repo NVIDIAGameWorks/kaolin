@@ -63,7 +63,7 @@ def down_from_homogeneous(homogeneous_vectors: torch.Tensor):
     (2) Down-projects vectors from 4D homogeneous space to 3D space.
 
     Args:
-        homogenenous_vectors: the inputs vectors, of shape :math:`(..., 4)`
+        homogeneous_vectors: the inputs vectors, of shape :math:`(..., 4)`
 
     Returns:
         (torch.Tensor): the 3D vectors, of same shape than inputs but last dim to be 3    
