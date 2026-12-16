@@ -9,6 +9,7 @@
 import os
 from setuptools import setup, find_packages
 import importlib
+import importlib.util
 from packaging.version import parse as parse_version
 import warnings
 import logging
@@ -17,9 +18,25 @@ import sys
 import subprocess  # Added import
 import shutil
 
-# Define version constraints
-TORCH_MIN_VER = '2.5.1'
-TORCH_MAX_VER = '2.14.1'  # Updated to support newer PyTorch versions
+
+def _load_build_metadata():
+    module = sys.modules.get('_kaolin_build_metadata')
+    if module is not None:
+        return module
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools', 'build_metadata.py')
+    spec = importlib.util.spec_from_file_location('_kaolin_build_metadata', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['_kaolin_build_metadata'] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_build_metadata = _load_build_metadata()
+NODE_MIN_MAJOR = _build_metadata.NODE_MIN_MAJOR
+TORCH_MIN_VER = _build_metadata.TORCH_MIN_VER
+TORCH_MAX_VER = _build_metadata.TORCH_MAX_VER
+read_build_info = _build_metadata.read_build_info
+
 IGNORE_TORCH_VER = os.getenv('IGNORE_TORCH_VER') is not None
 
 # Module required before installation
@@ -70,8 +87,17 @@ def get_cuda_bare_metal_version(cuda_dir):
     release = output[release_idx].split(".")
     return raw_output, release[0], release[1][0]
 
+# kaolin_build.py sets this only for its build subprocess. When unset,
+# preserve the existing GPU detection / FORCE_CUDA behavior used by CI.
+build_backend = os.getenv('KAOLIN_BUILD_BACKEND', 'auto')
+if build_backend not in ('auto', 'cpu', 'cuda'):
+    raise ValueError('KAOLIN_BUILD_BACKEND must be auto, cpu, or cuda')
+is_cuda = build_backend == 'cuda' or (
+    build_backend == 'auto' and (
+        torch.cuda.is_available() or os.getenv('FORCE_CUDA', '0') == '1'))
+
 # Handle CUDA availability
-if not torch.cuda.is_available() and os.getenv('FORCE_CUDA', '0') == '1':
+if is_cuda and not torch.cuda.is_available():
     logging.warning(
         "Torch did not find available GPUs. Assuming cross-compilation and all supported architectures.\n"
         "Set TORCH_CUDA_ARCH_LIST for specific architectures."
@@ -104,9 +130,9 @@ if not torch.cuda.is_available() and os.getenv('FORCE_CUDA', '0') == '1':
             os.environ["TORCH_CUDA_ARCH_LIST"] = "6.0;6.1;6.2;7.0;7.5+PTX"
 
         print(f'TORCH_CUDA_ARCH_LIST: {os.environ["TORCH_CUDA_ARCH_LIST"]}')
-elif not torch.cuda.is_available():
+elif not is_cuda:
     logging.warning(
-        "No GPUs found. Installing with CPU support only. "
+        "Building with CPU support only. "
         "Set FORCE_CUDA=1 for GPU cross-compilation."
     )
 
@@ -131,6 +157,9 @@ for future research endeavours.
 version_txt = os.path.join(cwd, 'version.txt')
 with open(version_txt) as f:
     version = f.readline().strip()
+build_info = read_build_info(cwd)
+if build_info is not None:
+    version = build_info['version']
 
 def write_version_file():
     """Write version to kaolin/version.py."""
@@ -171,6 +200,7 @@ def get_scripts():
 def get_package_data():
     """Return package data files to include."""
     return {
+        'kaolin': ['_build_info.json'],
         'kaolin.visualize.dash.components.kaolin_viewer': [
             '*.js',
             '*.js.map',
@@ -191,9 +221,6 @@ def get_extensions():
     define_macros = []
     include_dirs = []
     sources = glob.glob('kaolin/csrc/**/*.cpp', recursive=True)
-    # FORCE_CUDA is for cross-compilation in docker build
-    is_cuda = torch.cuda.is_available() or os.getenv('FORCE_CUDA', '0') == '1'
-
     if is_cuda:
         define_macros += [("WITH_CUDA", None), ("THRUST_IGNORE_CUB_VERSION_CHECK", None)]
         sources += glob.glob('kaolin/csrc/**/*.cu', recursive=True)
@@ -231,7 +258,7 @@ def get_extensions():
 def get_include_dirs():
     """Get include directories for CUDA builds."""
     include_dirs = []
-    if torch.cuda.is_available() or os.getenv('FORCE_CUDA', '0') == '1':
+    if is_cuda:
         _, major, _ = get_cuda_bare_metal_version(CUDA_HOME)
         if "CUB_HOME" in os.environ:
             logging.warning(f"Including CUB_HOME: {os.environ['CUB_HOME']}")
@@ -240,9 +267,6 @@ def get_include_dirs():
             logging.warning(f"Including default CUB: {os.path.join(cwd, 'third_party/cub')}")
             include_dirs.append(os.path.join(cwd, 'third_party/cub'))
     return include_dirs
-
-NODE_MIN_MAJOR = 25
-
 
 def check_node_version():
     """Verify the installed Node.js major version is >= NODE_MIN_MAJOR.

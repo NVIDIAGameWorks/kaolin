@@ -11,8 +11,10 @@ _*/
 # generated folders
 kaolin/version.py
 build/
+dist/
 build_docs/
 kaolin.egg-info
+kaolin/_build_info.json
 *.so
 *.egg
 .eggs/
