@@ -406,14 +406,11 @@ def unbatched_query(octree, empty, exsum, query_coords, level):
             a FloatTensor, assumes the coordinates are normalized in [-1, 1]. Otherwise if the tensor is
             an IntTensor, assumes the coordinates are in the [0, 2^level] space.
         level (int): The level of the octree to query from.
-        with_parents (bool): If True, will return an array of indices up to the specified level as opposed
-                             to only a single level (default: False).
 
     Returns:
         pidx (torch.LongTensor):
 
             The indices into the point hierarchy of shape :math:`(\text{num_query})`.
-            If with_parents is True, then the shape will be :math:`(\text{num_query, level+1})`.
 
     """
 
