@@ -51,8 +51,8 @@ def transform_from_rotation_translation(
     Only one argument can be None.
 
     Args:
-        r (Optional[Tensor], optional): Rotation quaternion of shape (b, 4). Defaults to None.
-        t (Optional[Tensor], optional): 3d translation vector of shape (b, 3). Defaults to None.
+        rotation (Optional[Tensor], optional): Rotation quaternion of shape (b, 4). Defaults to None.
+        translation (Optional[Tensor], optional): 3d translation vector of shape (b, 3). Defaults to None.
 
     Returns:
         Tensor: Position-quaternion transform of shape (b, 7).

@@ -168,7 +168,6 @@ class InteractiveCloudSelector(AsyncMessageHandlerProtocol):
 
         Args:
             state:
-            camera:
             settings:
             render_kwargs:
         """

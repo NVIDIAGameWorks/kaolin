@@ -63,7 +63,7 @@ def sided_distance(p1, p2):
 
     Returns:
         (torch.Tensor, torch.Tensor):
-            The indices and distances from points in p1 to the
+            The distances and indices from points in p1 to the
             corresponding closest points in p2, both have shape of
             :math:`(\text{batch_size}, \text{num_points1})`.
 

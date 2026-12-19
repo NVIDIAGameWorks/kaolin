@@ -152,7 +152,7 @@ def unbatched_pointcloud_to_spc(pointcloud, level, features=None):
     of points that inhabit the same quantized bucket.
 
     Args:
-        pointclouds (torch.Tensor):
+        pointcloud (torch.Tensor):
             An unbatched pointcloud, of shape :math:`(\text{num_points}, 3)`.
             Coordinates are expected to be normalized to the range :math:`[-1, 1]`.
         level (int):

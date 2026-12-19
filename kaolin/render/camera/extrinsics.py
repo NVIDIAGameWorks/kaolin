@@ -241,7 +241,7 @@ class CameraExtrinsics():
                 The CameraExtrinsics object will manage torch tensors on this device
             requires_grad (bool):
                 Sets the requires_grad field for the params tensor of the CameraExtrinsics
-            backend (str):
+            backend_name (str):
                 The backend used to manage the internal representation of the extrinsics, and how it is converted
                 to a view matrix.
                 Different representations are tuned to varied use cases:

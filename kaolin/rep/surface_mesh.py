@@ -1218,7 +1218,6 @@ class SurfaceMesh(object):
         """
         Args:
             face_values (): per-face per-vertex features
-            face_idx (): faces index
 
         Returns:
             per-vertex averaged values

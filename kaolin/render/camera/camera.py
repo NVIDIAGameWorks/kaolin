@@ -576,7 +576,6 @@ class Camera:
         The camera lens type will determine the exact raygen logic that runs (i.e. pinhole, ortho..)
 
         Args:
-            camera (kaolin.render.camera): The camera class.
             coords_grid (optional, torch.FloatTensor):
                 Pixel grid of ray-intersecting coordinates of shape :math:`(\text{H, W, 2})`.
                 Coordinates integer parts represent the pixel (i,j) coords, and the fraction part of [0,1]

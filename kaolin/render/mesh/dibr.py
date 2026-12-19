@@ -168,9 +168,9 @@ def dibr_rasterization(height, width, face_vertices_z, face_vertices_image,
             Epsilon value used to normalize barycentric weights in rasterization.
             Especially matter with small triangles,
             to increase or decrease in case of exploding or vanishing gradient.
-            Ignored if ``backend`` is 'nvdiffrast'.
+            Ignored if ``rast_backend`` is 'nvdiffrast'.
             Default: 1e-8.
-        backend (string):
+        rast_backend (string):
             Backend used for the rasterization, can be ['cuda', 'nvdiffrast', nvdiffrast_fwd'].
             'nvdiffrast_fwd' is using `nvdiffrast library` for the forward pass only
             and kaolin's custom Op for backward pass.
