@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-22, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019,20-22,26, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -286,6 +286,23 @@ class TestLoadObj:
         else:
             assert outputs.normals is None
             assert outputs.face_normals_idx is None
+
+    def test_import_mesh_negative_indices(self, tmp_path):
+        """Negative indices count back from the last element defined before the face."""
+        elements = ["v 0 0 0", "v 1 0 0", "v 1 1 0", "vt 0 0", "vt 1 0", "vt 1 1", "vn 0 0 1"]
+        absolute = elements + ["f 1/1/1 2/2/1 3/3/1"] + elements + ["f 4/4/2 5/5/2 6/6/2"]
+        relative = elements + ["f -3/-3/-1 -2/-2/-1 -1/-1/-1"] + elements + ["f -3/-3/-1 -2/-2/-1 -1/-1/-1"]
+        meshes = []
+        for name, lines in (('absolute.obj', absolute), ('relative.obj', relative)):
+            path = tmp_path / name
+            path.write_text("\n".join(lines) + "\n")
+            meshes.append(obj.import_mesh(str(path), with_materials=True, with_normals=True))
+
+        expected, actual = meshes
+        assert torch.equal(actual.faces, torch.LongTensor([[0, 1, 2], [3, 4, 5]]))
+        assert torch.equal(actual.faces, expected.faces)
+        assert torch.equal(actual.face_uvs_idx, expected.face_uvs_idx)
+        assert torch.equal(actual.face_normals_idx, expected.face_normals_idx)
 
     @pytest.mark.parametrize('triangulate', [False, True])
     def test_import_mesh_heterogeneous_skip(self, triangulate):

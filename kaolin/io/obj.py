@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-21-22 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019,20-22,26 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -221,6 +221,11 @@ def import_mesh(path, with_materials=False, with_normals=False,
                 material_assignments_dict.setdefault(active_material_name, []).append(
                     torch.LongTensor([material_faceidx_start, len(face_uvs_idx)]))
 
+    def _to_absolute_index(index, num_elements):
+        # Negative indices count back from the last element defined so far
+        index = int(index)
+        return index if index >= 0 else num_elements + index + 1
+
     with open(path, 'r', encoding='utf-8') as f:
         for line in f:
             data = line.split()
@@ -234,15 +239,15 @@ def import_mesh(path, with_materials=False, with_normals=False,
                 normals.append(data[1:])
             elif data[0] == 'f':
                 data = [da.split('/') for da in data[1:]]
-                faces.append([int(d[0]) for d in data])
+                faces.append([_to_absolute_index(d[0], len(vertices)) for d in data])
                 if with_materials:
                     if len(data[1]) > 1 and data[1][1] != '':
-                        face_uvs_idx.append([int(d[1]) for d in data])
+                        face_uvs_idx.append([_to_absolute_index(d[1], len(uvs)) for d in data])
                     else:
                         face_uvs_idx.append([0] * len(data))
                 if with_normals:
                     if len(data[1]) > 2:
-                        face_normals_idx.append([int(d[2]) for d in data])
+                        face_normals_idx.append([_to_absolute_index(d[2], len(normals)) for d in data])
                     else:
                         face_normals_idx.append([0] * len(data))
             elif with_materials and data[0] == 'usemtl':
