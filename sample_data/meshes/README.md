@@ -157,7 +157,7 @@ manually to obtain consistent reference files.
 
 ## Simple Muscle, Folder With Files
 
-**Filenames:** [simple_muscle.mtl](simple_muscle.mtl),  [simple_muscle.obj](simple_muscle.obj), [simple_muscle_vol_pts.pt](simple_muscle_vol_pts.pt), [simple_muscle_fibers.pt](simple_muscle_fibers.pt).
+**Filenames:** [simple_muscle.mtl](simple_muscle/simple_muscle.mtl),  [simple_muscle.obj](simple_muscle/simple_muscle.obj), [simple_muscle_vol_pts.pt](simple_muscle/simple_muscle_vol_pts.pt), [simple_muscle_fibers.pt](simple_muscle/simple_muscle_fibers.pt).
 
 **Source**: originally obtained mesh [EMU](https://arxiv.org/abs/2006.08821) examples.
 
