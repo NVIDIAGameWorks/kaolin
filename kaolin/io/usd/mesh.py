@@ -681,7 +681,9 @@ def add_mesh(stage, scene_path, vertices=None, faces=None, uvs=None, face_uvs_id
             'st', Sdf.ValueTypeNames.Float2Array)
         pv.Set(uvs_list, time=time)
 
-        if vertices is not None and uvs.size(0) == vertices.size(0):
+        if face_uvs_idx is not None:
+            pv.SetInterpolation('faceVarying')
+        elif vertices is not None and uvs.size(0) == vertices.size(0):
             pv.SetInterpolation('vertex')
         elif faces is not None and uvs.view(-1, 2).size(0) == faces.size(0):
             pv.SetInterpolation('uniform')
