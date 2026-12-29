@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2020, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2019-2020, 2026, NVIDIA CORPORATION. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -183,3 +183,40 @@ class TestCheckSign:
         output = mesh.check_sign(verts, faces, points)
         assert(torch.equal(output, expected))
 
+
+@pytest.mark.parametrize('dtype', [torch.float, torch.double])
+@pytest.mark.parametrize('reverse_winding', [False, True])
+def test_check_sign_cpu_grid(dtype, reverse_winding):
+    verts = torch.tensor([[[x, y, z] for x in (-1., 1.)
+                           for y in (-1., 1.) for z in (-1., 1.)]], dtype=dtype)
+    faces = torch.tensor([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5],
+                          [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
+                          [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+    if reverse_winding:
+        faces = faces.flip((0, 1))
+
+    axis = torch.linspace(-1.5, 1.5, 32, dtype=dtype)
+    points = torch.stack(torch.meshgrid(axis, axis, axis, indexing='ij'), dim=-1)
+    points = points.reshape(1, -1, 3)
+    expected = (points.abs() < 1).all(dim=-1)
+    assert torch.equal(mesh.check_sign(verts, faces, points), expected)
+
+
+@pytest.mark.parametrize('dtype', [torch.float, torch.double])
+def test_check_sign_cpu_projected_vertex(dtype):
+    verts = torch.tensor([[[x, y, z] for x in (-1., 1.)
+                           for y in (-1., 1.) for z in (-1., 1.)]
+                          + [[0., 0., -1.], [0., 0., 1.]]], dtype=dtype)
+    faces = torch.tensor([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5],
+                          [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],
+                          [0, 2, 8], [2, 6, 8], [6, 4, 8], [4, 0, 8],
+                          [1, 5, 9], [5, 7, 9], [7, 3, 9], [3, 1, 9]])
+
+    # Two disjoint boxes: the gap is outside even within the mesh bounding box.
+    verts = torch.cat([verts, verts + verts.new_tensor([0., 0., 4.])], dim=1)
+    faces = torch.cat([faces, faces + 10], dim=0)
+    points = torch.tensor([[[0., 0., 0.], [0.25, 0.25, 0.1],
+                            [0., 0., 2.], [0., 0., 4.], [0.1, 0.2, 0.3]]],
+                          dtype=dtype)
+    expected = torch.tensor([[True, True, False, True, True]])
+    assert torch.equal(mesh.check_sign(verts, faces, points), expected)

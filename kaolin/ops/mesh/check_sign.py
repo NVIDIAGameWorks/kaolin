@@ -1,4 +1,4 @@
-# Copyright (c) 2019 NVIDIA CORPORATION & AFFILIATES.
+# Copyright (c) 2019, 2026 NVIDIA CORPORATION & AFFILIATES.
 # All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -263,27 +263,19 @@ class _TriangleIntersector2d:
         return point_indices, tri_indices
 
     def check_triangles(self, points, triangles):
-        contains = torch.zeros(points.shape[:1], dtype=torch.bool)
         A = triangles[:, :2] - triangles[:, 2:]
-        A = A.permute(0, 2, 1)
-        y = points - triangles[:, 2]
+        detA = A[:, 0, 0] * A[:, 1, 1] - A[:, 1, 0] * A[:, 0, 1]
 
-        detA = A[:, 0, 0] * A[:, 1, 1] - A[:, 0, 1] * A[:, 1, 0]
+        relative = triangles - points[:, None]
+        next_relative = relative.roll(-1, dims=1)
+        area = (relative[..., 0] * next_relative[..., 1]
+                - relative[..., 1] * next_relative[..., 0])
 
-        mask = (torch.abs(detA) != 0.)
-        A = A[mask]
-        y = y[mask]
-        detA = detA[mask]
+        # Use a half-open edge rule so shared edges have consistent ownership.
+        edges = triangles.roll(-1, dims=1) - triangles
+        inclusive = (edges[..., 0] > 0) | ((edges[..., 0] == 0) & (edges[..., 1] > 0))
+        on_edge = area == 0
+        positive = (area > 0) | (on_edge & inclusive)
+        negative = (area < 0) | (on_edge & ~inclusive)
 
-        s_detA = torch.sign(detA)
-        abs_detA = torch.abs(detA)
-
-        u = (A[:, 1, 1] * y[:, 0] - A[:, 0, 1] * y[:, 1]) * s_detA
-        v = (-A[:, 1, 0] * y[:, 0] + A[:, 0, 0] * y[:, 1]) * s_detA
-
-        sum_uv = u + v
-        contains[mask] = (
-            (0 < u) & (u < abs_detA) & (0 < v) & (v < abs_detA)
-            & (0 < sum_uv) & (sum_uv < abs_detA)
-        )
-        return contains
+        return ((detA > 0) & positive.all(dim=1)) | ((detA < 0) & negative.all(dim=1))
