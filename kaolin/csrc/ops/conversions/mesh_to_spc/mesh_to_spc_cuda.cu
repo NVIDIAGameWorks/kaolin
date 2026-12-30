@@ -187,7 +187,7 @@ decide_cuda_kernel(
     float voxelSize = 2.0f/two_level;
     float voxelHalfSize = 0.5*voxelSize;
 
-    point_data gridPos = to_point(morton_codes[tidx]);
+    int3 gridPos = to_point<int3>(morton_codes[tidx]);
 
     float3 p;
     p.x = fmaf(gridPos.x, voxelSize, voxelHalfSize-1.0f);
@@ -217,13 +217,13 @@ subdivide_cuda_kernel(
   if (tidx < num && occupancy[tidx]) {
     uint64_t triangle_id = triangle_id_in[tidx]; //triangle id
 
-    point_data p_in = to_point(morton_codes_in[tidx]);
-    point_data p_out = make_point_data(2 * p_in.x, 2 * p_in.y, 2*p_in.z);
+    int3 p_in = to_point<int3>(morton_codes_in[tidx]);
+    int3 p_out = make_point_data<int3>(2 * p_in.x, 2 * p_in.y, 2*p_in.z);
 
     uint base_idx = prefix_sum[tidx];
 
     for (uint i = 0; i < 8; i++) {
-      point_data p = make_point_data(p_out.x+(i>>2), p_out.y+((i>>1)&0x1), p_out.z+(i&0x1));
+      int3 p = make_point_data<int3>(p_out.x+(i>>2), p_out.y+((i>>1)&0x1), p_out.z+(i&0x1));
       morton_codes_out[base_idx] = to_morton(p);
       triangle_id_out[base_idx] = triangle_id;
       base_idx++;
@@ -268,7 +268,7 @@ d_ComputeBaryCoords(
     float voxelSize = 2.0f / two_level;
     float voxelHalfSize = 0.5 * voxelSize;
 
-    point_data gridPos = to_point(morton_codes[tidx]);
+    int3 gridPos = to_point<int3>(morton_codes[tidx]);
 
     float3 p; // voxel centriod
     p.x = fmaf(gridPos.x, voxelSize, voxelHalfSize-1.0f);

@@ -24,6 +24,7 @@
 #include "../../check.h"
 #ifdef WITH_CUDA
 #include "../../spc_math.h"
+#include "../../utils.h"
 #endif
 
 namespace kaolin {
@@ -41,9 +42,10 @@ void compactify_nodes_cuda(
   uchar* d_octree, 
   uchar* d_empty);
 
+template<typename point_t>
 void oracleB_cuda(
   uint32_t num, 
-  point_data* points, 
+  point_t* points, 
   float4x4 T, 
   float one_over_sigma, 
   float* Dmap, 
@@ -55,9 +57,10 @@ void oracleB_cuda(
   uint32_t* occ, 
   uint32_t* estate);
 
+template<typename point_t>
 void oracleB_final_cuda(
   int num, 
-  point_data* points, 
+  point_t* points, 
   float4x4 T, 
   float one_over_sigma,
   float* dmap, 
@@ -77,9 +80,10 @@ void process_final_voxels_cuda(
   uchar* d_octree, 
   uchar* d_empty);
 
+template<typename point_t>
 void colorsB_final_cuda(
   const int num, 
-  const point_data* points, 
+  const point_t* points, 
   const float4x4 T, 
   const float one_over_sigma,
   const float3* image, 
@@ -91,9 +95,10 @@ void colorsB_final_cuda(
   float3* out_normals,
   cudaTextureObject_t		ProfileCurve);
 
+template<typename point_t>
 void merge_empty_cuda(
   uint32_t num, 
-  point_data* d_points, 
+  point_t* d_points, 
   uint32_t level, 
   uchar* d_octree0, 
   uchar* d_octree1, 
@@ -128,9 +133,10 @@ void touch_extract_cuda(
   uint32_t* nvsum, 
   uint32_t* prev_state);
 
-  void bq_extract_cuda(
+template<typename point_t>
+void bq_extract_cuda(
   uint32_t num, 
-  point_data* d_points, 
+  point_t* d_points, 
   uint32_t level, 
   uchar* d_octree, 
   uchar* d_empty, 
@@ -189,6 +195,13 @@ cudaArray* SetupProfileCurve(cudaTextureObject_t* ProfileCurve)
   return cuArray;
 }
 
+// points of the given level must fit their dtype (int16: 15 levels, int32: 21)
+#define CHECK_BF_POINTS(points, level) \
+  CHECK_POINT_DTYPE(points); \
+  TORCH_CHECK(static_cast<int>(level) <= KAOLIN_SPC_POINT_MAX_LEVELS(points.scalar_type()), \
+              __func__, ": level ", level, " is above the maximum for ", points.scalar_type(), \
+              " points")
+
 #endif // WITH_CUDA
 
 std::vector<at::Tensor> compactify_nodes(uint32_t num_nodes, at::Tensor insum, at::Tensor occ_ptr, at::Tensor emp_ptr)
@@ -225,6 +238,7 @@ std::vector<at::Tensor>  oracleB(
   int32_t mip_levels)
 {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(Points, level);
   uint32_t num = Points.size(0);
 
   int32_t h = dmap.size(0);
@@ -239,7 +253,6 @@ std::vector<at::Tensor>  oracleB(
 
   uint32_t* occ = reinterpret_cast<uint32_t*>(occupancy.data_ptr<int32_t>());
   uint32_t* estate = reinterpret_cast<uint32_t*>(empty_state.data_ptr<int32_t>());
-  point_data*  points = reinterpret_cast<point_data*>(Points.data_ptr<short>());
   float* Dmap = dmap.data_ptr<float>();
   float4x4* Cam = reinterpret_cast<float4x4*>(cam.data_ptr<float>());
   float2* d_mip = reinterpret_cast<float2*>(mipmap.data_ptr<float>());
@@ -260,7 +273,10 @@ std::vector<at::Tensor>  oracleB(
   }
   else
   {
-    oracleB_cuda(num, points, T, sigma, Dmap, h, w, mip_levels, d_mip, h0*w0, occ, estate);
+    KAOLIN_DISPATCH_POINT_TYPES(Points.scalar_type(), point_t, "oracleB", [&] {
+      oracleB_cuda<point_t>(num, reinterpret_cast<point_t*>(Points.data_ptr()), T, sigma, Dmap,
+                            h, w, mip_levels, d_mip, h0*w0, occ, estate);
+    });
   }
 
   return {occupancy, empty_state};
@@ -278,6 +294,7 @@ std::vector<at::Tensor> oracleB_final(
   at::Tensor dmap)
 {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(points, level);
   uint32_t num = points.size(0);
 
   int h = dmap.size(0);
@@ -290,7 +307,6 @@ std::vector<at::Tensor> oracleB_final(
   uint32_t* occ = reinterpret_cast<uint32_t*>(occupancy.data_ptr<int>());
   uint32_t* estate = reinterpret_cast<uint32_t*>(empty_state.data_ptr<int>());
   float*  d_out_probs = out_probs.data_ptr<float>();
-  point_data*  d_points = reinterpret_cast<point_data*>(points.data_ptr<short>());
   float* Dmap = dmap.data_ptr<float>();  
   float4x4* Cam = reinterpret_cast<float4x4*>(cam.data_ptr<float>());
 
@@ -314,7 +330,11 @@ std::vector<at::Tensor> oracleB_final(
     cudaTextureObject_t		ProfileCurve;
     cudaArray *cuArray = SetupProfileCurve(&ProfileCurve);
 
-    oracleB_final_cuda(num, d_points, T, one_over_sigma, Dmap, h, w, occ, estate, d_out_probs, ProfileCurve);
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "oracleB_final", [&] {
+      oracleB_final_cuda<point_t>(num, reinterpret_cast<point_t*>(points.data_ptr()), T,
+                                  one_over_sigma, Dmap, h, w, occ, estate, d_out_probs,
+                                  ProfileCurve);
+    });
 
     cudaFreeArray(cuArray);
   }
@@ -367,6 +387,7 @@ std::vector<at::Tensor> colorsB_final(
   at::Tensor probs)
 {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(points, level);
   uint32_t num = points.size(0);
 
   int h = dmap.size(0);
@@ -378,7 +399,6 @@ std::vector<at::Tensor> colorsB_final(
   uchar4*  d_out_colors = reinterpret_cast<uchar4*>(out_colors.data_ptr<uchar>());
   float3*  d_out_normals = reinterpret_cast<float3*>(out_normals.data_ptr<float>());
 
-  point_data*  d_points = reinterpret_cast<point_data*>(points.data_ptr<short>());
   float3* image = reinterpret_cast<float3*>(im.data_ptr<float>());
   float* Dmap = dmap.data_ptr<float>();  
   float*  d_probs = probs.data_ptr<float>();
@@ -398,7 +418,11 @@ std::vector<at::Tensor> colorsB_final(
   cudaTextureObject_t		ProfileCurve;
   cudaArray *cuArray = SetupProfileCurve(&ProfileCurve);
 
-  colorsB_final_cuda(num, d_points, T, one_over_sigma, image, Dmap, h, w, d_probs, d_out_colors, d_out_normals, ProfileCurve);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "colorsB_final", [&] {
+    colorsB_final_cuda<point_t>(num, reinterpret_cast<point_t*>(points.data_ptr()), T,
+                                one_over_sigma, image, Dmap, h, w, d_probs, d_out_colors,
+                                d_out_normals, ProfileCurve);
+  });
   
   cudaFreeArray(cuArray);
 
@@ -420,6 +444,7 @@ std::vector<at::Tensor> merge_empty(
   at::Tensor exsum1)
 {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(points, level);
   uint32_t num = points.size(0);
 
   at::Tensor occupancy = at::zeros({num}, points.options().dtype(at::kInt));
@@ -427,8 +452,6 @@ std::vector<at::Tensor> merge_empty(
 
   at::Tensor empty_state = at::zeros({num}, points.options().dtype(at::kInt));
   uint32_t* estate = reinterpret_cast<uint32_t*>(empty_state.data_ptr<int32_t>());
-
-  point_data*  d_points = reinterpret_cast<point_data*>(points.data_ptr<short>());
 
   uchar* d_octree0 = octree0.data_ptr<uchar>();  
   uchar* d_empty0 = empty0.data_ptr<uchar>();
@@ -438,7 +461,11 @@ std::vector<at::Tensor> merge_empty(
   uchar* d_empty1 = empty1.data_ptr<uchar>();
   int32_t*  d_exsum1 = exsum1.data_ptr<int32_t>();
 
-  merge_empty_cuda(num, d_points, level, d_octree0, d_octree1, d_empty0, d_empty1, d_exsum0, d_exsum1, occ, estate);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "merge_empty", [&] {
+    merge_empty_cuda<point_t>(num, reinterpret_cast<point_t*>(points.data_ptr()), level,
+                              d_octree0, d_octree1, d_empty0, d_empty1, d_exsum0, d_exsum1,
+                              occ, estate);
+  });
 
   return { occupancy, empty_state };
 #else
@@ -466,6 +493,7 @@ std::vector<at::Tensor> bq_merge(
   at::Tensor exsum1)
 {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(points, level);
 
 return bq_merge_cuda(
     points, 
@@ -494,6 +522,7 @@ std::vector<at::Tensor> bq_extract(
   at::Tensor exsum)
   {
 #ifdef WITH_CUDA
+  CHECK_BF_POINTS(points, level);
   uint32_t num = points.size(0);
 
   at::Tensor occupancy = at::zeros({num}, points.options().dtype(at::kInt));
@@ -502,8 +531,6 @@ std::vector<at::Tensor> bq_extract(
   at::Tensor empty_state = at::zeros({num}, points.options().dtype(at::kInt));
   uint32_t* estate = reinterpret_cast<uint32_t*>(empty_state.data_ptr<int32_t>());
 
-  point_data*  d_points = reinterpret_cast<point_data*>(points.data_ptr<short>());
-
   uchar* d_octree = octree.data_ptr<uchar>();  
   uchar* d_empty = empty.data_ptr<uchar>();
   int32_t*  d_exsum = exsum.data_ptr<int32_t>();
@@ -511,7 +538,10 @@ std::vector<at::Tensor> bq_extract(
   uint32_t offset = pyramid_a[0][1][level];
   float*  d_probs = probs.data_ptr<float>();
 
-  bq_extract_cuda(num, d_points, level, d_octree, d_empty, d_probs, d_exsum, offset, occ, estate);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "bq_extract", [&] {
+    bq_extract_cuda<point_t>(num, reinterpret_cast<point_t*>(points.data_ptr()), level,
+                             d_octree, d_empty, d_probs, d_exsum, offset, occ, estate);
+  });
 
   return { occupancy, empty_state };
 #else

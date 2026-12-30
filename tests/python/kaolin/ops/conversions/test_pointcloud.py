@@ -19,6 +19,7 @@ import torch
 from kaolin.ops.conversions import pointclouds_to_voxelgrids, unbatched_pointcloud_to_spc
 from kaolin.ops.spc import unbatched_query
 from kaolin.utils.testing import FLOAT_TYPES, BOOL_DTYPES, INT_DTYPES, FLOAT_DTYPES, ALL_DTYPES, check_spc_octrees
+from kaolin.ops.spc import quantize_points, unbatched_get_level_points
 
 @pytest.mark.parametrize('device, dtype', FLOAT_TYPES)
 class TestPointcloudToVoxelgrid:
@@ -305,3 +306,27 @@ class TestUnbatchedPointcloudToSpc:
         spc = unbatched_pointcloud_to_spc(pos, 7)
         query_idx = unbatched_query(spc.octrees, spc.exsum, pos, level=7)
         assert torch.equal(query_idx, torch.tensor([13, 12], dtype=torch.long, device='cuda'))
+
+# ---------------------------------------------------------------------------------------
+# int32 (int3) point coordinates: identical to int16 where both fit, and correct for
+# octrees deeper than 15 levels (up to 21).
+# ---------------------------------------------------------------------------------------
+
+def _as_set(points):
+    return set(map(tuple, points.long().cpu().tolist()))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+class TestDeepPointcloudToSpc:
+    def test_pointcloud_to_spc(self):
+        level = 18
+        g = torch.Generator(device='cpu').manual_seed(8)
+        cloud = (torch.rand(5000, 3, generator=g) * 2 - 1).cuda()
+        feats = torch.randn(5000, 2, generator=g).cuda()
+        spc = unbatched_pointcloud_to_spc(cloud, level, feats)
+        assert spc.max_level == level
+        ph = spc.point_hierarchies
+        assert ph.dtype == torch.int32
+        leaves = unbatched_get_level_points(ph, spc.pyramids[0], level)
+        assert _as_set(leaves) == _as_set(quantize_points(cloud, level))
+        assert spc.features.shape == (len(leaves), 2)

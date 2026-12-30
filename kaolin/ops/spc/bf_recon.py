@@ -33,7 +33,8 @@ def processFrame(batch, level, sigma):
     mip_levels = batch[5]
     true_depth = batch[6]
     start_level = batch[7]
-    points = batch[8]
+    # int32 points past level 15; subdivide() keeps the dtype down to the final level
+    points = batch[8].to(spc.point_dtype_for_level(level))
     device = points.device
 
     # generate depth minmaxmip
@@ -129,11 +130,12 @@ def processFrame(batch, level, sigma):
 def fuseBF(spc0, spc1):
     device = spc0['octree'].device
 
+    level = spc0['level']
+
     # start at level 
     start_level = 4
-    points = spc.morton_to_points(torch.arange(pow(8, start_level)).to(device))
-
-    level = spc0['level']
+    points = spc.morton_to_points(torch.arange(pow(8, start_level)).to(device),
+                                  dtype=spc.point_dtype_for_level(level))
 
     # list for intermediate tensors
     Sta = []
@@ -248,7 +250,8 @@ def extractBQ(spcd):
     Sta = [torch.full((1,), 2, dtype=torch.int32, device=device)]
     Nvs = [torch.arange(1, dtype=torch.int32, device=device)]
 
-    points = spc.morton_to_points(torch.arange(pow(8, 1)).to(device))
+    points = spc.morton_to_points(torch.arange(pow(8, 1)).to(device),
+                                  dtype=spc.point_dtype_for_level(level))
     vcnt[0] = pyramid[0,0,0] # = 1
 
     for l in range(1, level):

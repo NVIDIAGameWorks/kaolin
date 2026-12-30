@@ -24,16 +24,18 @@
 
 #include "../../spc_math.h"
 #include "../../spc_utils.cuh"
+#include "../../utils.h"
 
 namespace kaolin {
 
 using namespace std;
 
 
+template<typename point_t>
 __global__ void PointToMorton(
   const uint    Psize,
   morton_code*  Mdata,
-  point_data*   Pdata)
+  point_t*      Pdata)
 {
   uint tidx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -166,13 +168,15 @@ at::Tensor morton_to_octree_cuda_impl(at::Tensor mortons, uint32_t level)
 at::Tensor points_to_octree_cuda_impl(at::Tensor points, uint32_t level) {
 
     uint32_t psize = points.size(0);
-    point_data* d_points = reinterpret_cast<point_data*>(points.data_ptr<short>());
 
     at::Tensor morton = at::empty({psize}, points.options().dtype(at::kLong));
     morton_code* d_morton = reinterpret_cast<morton_code*>(morton.data_ptr<int64_t>());
 
     // convert points to morton codes
-    PointToMorton<<<(psize+1023)/1024, 1024>>>(psize, d_morton, d_points);
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "points_to_octree", [&] {
+      point_t* d_points = reinterpret_cast<point_t*>(points.data_ptr());
+      PointToMorton<<<(psize+1023)/1024, 1024>>>(psize, d_morton, d_points);
+    });
 
     return morton_to_octree_cuda_impl(morton, level);
 }

@@ -85,14 +85,18 @@ class TestCartesian2Spherical:
         assert torch.equal(y, expected_y)
         assert torch.equal(z, expected_z)
 
-    def test_spherical2cartesian2spherical(self, coords):
+    def test_spherical2cartesian2spherical(self, coords, dtype):
         azimuth = coords['azimuth']
         elevation = coords['elevation']
         distance = coords['distance']
-        
+
         x, y, z = spherical2cartesian(azimuth, elevation, distance)
         out_azimuth, out_elevation, out_distance = cartesian2spherical(
             x, y, z)
         assert torch.allclose(azimuth, out_azimuth, rtol=1e-3, atol=1e-3)
         assert torch.allclose(elevation, out_elevation, rtol=1e-1, atol=1e-1)
-        assert torch.allclose(distance, out_distance, rtol=1e-3, atol=1e-3)
+        # In fp16 the round trip (sin/cos, then sqrt) can be off by 2 ulps, and
+        # rtol=1e-3 is about 1 fp16 eps: over 2000 random draws, 1e-3 failed ~2% of
+        # the time and the worst relative error was 1.75e-3.
+        distance_rtol = 5e-3 if dtype == torch.half else 1e-3
+        assert torch.allclose(distance, out_distance, rtol=distance_rtol, atol=1e-3)

@@ -64,7 +64,7 @@ int scan_octrees_cuda_impl(
   uint* EX0 = prefix_sum_ptr;
   uint8_t* O0 = octrees_ptr;
 
-  int level;
+  int max_level = 0;
 
   for (int batch = 0; batch < batch_size; batch++) {
     uint  osize = lengths[batch].item<int>();
@@ -83,17 +83,38 @@ int scan_octrees_cuda_impl(
     pyramid_acc[batch][1][0] = 0;
     pyramid_acc[batch][1][1] = 1;
 
-    level = 1;
+    int level = 1;
+    // Walk levels until the deepest. The `<= osize` guard keeps EX0[prevSum] in
+    // bounds (prevSum is the current level's byte offset). The `count == 0` break
+    // stops at an all-leaf level (its nodes have no children), so the finest level's
+    // all-zero bytes may be either stored or omitted -- both end the loop at the
+    // same level. The single-voxel octree [0] is this case at level 0.
     while (pyramid_acc[batch][1][level] <= osize) {
       cudaMemcpy(&currSum, EX0 + prevSum, sizeof(uint), cudaMemcpyDeviceToHost);
       AT_CUDA_CHECK(cudaGetLastError());
 
-      pyramid_acc[batch][0][level] = currSum - prevSum;
-      pyramid_acc[batch][1][level+1] = pyramid_acc[batch][0][level] + pyramid_acc[batch][1][level];
+      uint count = currSum - prevSum;
+      if (count == 0)
+        break;
+
+      // pyramid has KAOLIN_SPC_MAX_LEVELS_INT32 + 2 columns; [level+1] below must fit.
+      TORCH_CHECK(level <= KAOLIN_SPC_MAX_LEVELS_INT32,
+                  "scan_octrees: octree ", batch, " is deeper than the maximum of ",
+                  KAOLIN_SPC_MAX_LEVELS_INT32, " levels");
+
+      pyramid_acc[batch][0][level] = count;
+      pyramid_acc[batch][1][level+1] = count + pyramid_acc[batch][1][level];
 
       prevSum = currSum;
       level++;
     }
+
+    // One max_level per batch: generate_points etc. take each octree's byte count from
+    // pyramid[:, 1, max_level], which only holds if all octrees in the batch have the same depth.
+    TORCH_CHECK(batch == 0 || level - 1 == max_level,
+                "scan_octrees: octree ", batch, " has ", level - 1, " levels but octree 0 has ",
+                max_level, "; all octrees in a batch must have the same depth");
+    max_level = level - 1;
 
     O0 += osize;
     EX0 += osize;
@@ -101,7 +122,7 @@ int scan_octrees_cuda_impl(
 
   AT_CUDA_CHECK(cudaGetLastError());
 
-  return level-1;
+  return max_level;
 }
 
 }  // namespace kaolin

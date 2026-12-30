@@ -61,6 +61,12 @@ def octree_byte_lengths_from_pyramid(pyramids):
     ``pyramids[b, 1, max_level]``. ``max_level`` is the highest level with a
     non-zero point count.
 
+    The one exception is the minimal ``[0]`` octree (a single voxel, ``max_level
+    == 0``): its lone root byte lives at the deepest level and is *not* omitted, so
+    ``pyramids[b, 1, 0] == 0`` understates the byte count by one. Every other octree
+    has at least the root byte at an omitted-deeper level, so its recovered length is
+    already ``>= 1``; clamping to a minimum of 1 fixes ``[0]`` without affecting them.
+
     Args:
         pyramids (torch.IntTensor): of shape :math:`(\text{batch_size}, 2,
             \text{max_level} + 2)`, as returned by :func:`scan_octrees`.
@@ -73,7 +79,7 @@ def octree_byte_lengths_from_pyramid(pyramids):
     cumsum = pyramids[:, 1, :]
     # number of populated levels - 1 == max_level (every octree has level 0)
     max_level = (counts != 0).sum(dim=1).clamp(min=1) - 1
-    byte_lengths = cumsum.gather(1, max_level.unsqueeze(1)).squeeze(1)
+    byte_lengths = cumsum.gather(1, max_level.unsqueeze(1)).squeeze(1).clamp(min=1)
     return byte_lengths.to(dtype=torch.long, device='cpu')
 
 

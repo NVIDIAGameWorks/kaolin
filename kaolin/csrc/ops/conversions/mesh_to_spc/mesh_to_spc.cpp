@@ -17,6 +17,9 @@
 #include <ATen/ATen.h>
 
 #include "../../../check.h"
+#ifdef WITH_CUDA
+#include "../../../spc_math.h"
+#endif
 
 namespace kaolin {
 
@@ -34,6 +37,9 @@ std::vector<at::Tensor> mesh_to_spc_cuda(
   CHECK_DIMS(face_vertices, 3);
   CHECK_SIZE(face_vertices, 1, 3);
   CHECK_SIZE(face_vertices, 2, 3);
+  // voxel coordinates are int3 internally; the output is an octree, so no point dtype
+  TORCH_CHECK(Level <= KAOLIN_SPC_MAX_LEVELS_INT32,
+              "mesh_to_spc: level ", Level, " is above the maximum of ", KAOLIN_SPC_MAX_LEVELS_INT32);
 
   return mesh_to_spc_cuda_impl(face_vertices, Level);
 

@@ -195,20 +195,29 @@ std::vector<at::Tensor> raytrace_cuda(
   at::checkAllContiguous(__func__,  {octree_arg, points_arg, inclusive_sum_arg, ray_o_arg, ray_d_arg});
   at::checkDeviceType(__func__, {pyramid}, at::DeviceType::CPU);
   
-  CHECK_SHORT(points);
+  CHECK_POINT_DTYPE(points);
   at::checkDim(__func__, points_arg, 2);
   at::checkSize(__func__, points_arg, 1, 3);
   at::checkDim(__func__, pyramid_arg, 2);
   at::checkSize(__func__, pyramid_arg, 0, 2);
   uint32_t max_level = pyramid.size(1)-2;
-  TORCH_CHECK(max_level < KAOLIN_SPC_MAX_LEVELS, "SPC pyramid too big");
+  // Strictly below the point dtype's limit (15 for int16, 21 for int32), as it has always
+  // been for int16. Note the ray/voxel tests run in float32, so hits and depths lose
+  // accuracy beyond ~level 17 whatever the point dtype.
+  const uint32_t max_levels = KAOLIN_SPC_POINT_MAX_LEVELS(points.scalar_type());
+  TORCH_CHECK(max_level < max_levels, "SPC pyramid too big: max_level ", max_level,
+              " must be below ", max_levels, " for ", points.scalar_type(), " points",
+              points.scalar_type() == at::kShort ?
+                  "; use int32 points for deeper octrees "
+                  "(generate_points(..., point_dtype=torch.int32))" : "");
 
-  uint32_t* pyramid_ptr = (uint32_t*)pyramid.data_ptr<int>();
-  uint32_t osize = pyramid_ptr[2*max_level+2];
-  uint32_t psize = pyramid_ptr[2*max_level+3];
+  auto pyramid_acc = pyramid.accessor<int, 2>();
+  uint32_t osize = pyramid_acc[1][max_level];
+  uint32_t psize = pyramid_acc[1][max_level+1];
+
   at::checkSize(__func__, octree_arg, 0, osize);
   at::checkSize(__func__, points_arg, 0, psize);
-  TORCH_CHECK(pyramid_ptr[max_level+1] == 0 && pyramid_ptr[max_level+2] == 0, 
+  TORCH_CHECK(pyramid_acc[0][max_level+1] == 0 && pyramid_acc[1][0] == 0, 
               "SPC pyramid corrupt, check if the SPC pyramid has been sliced");
 
   // do cuda

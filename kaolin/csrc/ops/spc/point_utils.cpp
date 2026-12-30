@@ -33,16 +33,19 @@ void coords_to_trilinear_cuda_impl(at::Tensor coord, at::Tensor points, at::Tens
 
 #endif // WITH_CUDA
 
-at::Tensor morton_to_points_cuda(at::Tensor morton_codes) {
+at::Tensor morton_to_points_cuda(at::Tensor morton_codes, at::ScalarType point_dtype) {
 #ifdef WITH_CUDA
   at::TensorArg morton_codes_arg{morton_codes, "morton_codes", 1};
   at::checkAllSameGPU(__func__, {morton_codes_arg});
   at::checkAllContiguous(__func__, {morton_codes_arg});
   at::checkScalarType(__func__, morton_codes_arg, at::kLong);
+  TORCH_CHECK(point_dtype == at::kShort || point_dtype == at::kInt,
+              "morton_to_points: point_dtype must be int16 or int32, got ", point_dtype);
 
   int64_t num_points = morton_codes.size(0);
-  at::Tensor points = at::zeros({num_points, 3}, at::device(at::kCUDA).dtype(at::kShort));
-  morton_to_points_cuda_impl(morton_codes, points);
+  at::Tensor points = at::zeros({num_points, 3}, morton_codes.options().dtype(point_dtype));
+  if (num_points > 0)  // a zero-block launch is an error
+    morton_to_points_cuda_impl(morton_codes, points);
   return points;
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -54,11 +57,12 @@ at::Tensor points_to_morton_cuda(at::Tensor points) {
   at::TensorArg points_arg{points, "points", 1};
   at::checkAllSameGPU(__func__, {points_arg});
   at::checkAllContiguous(__func__, {points_arg});
-  at::checkScalarType(__func__, points_arg, at::kShort);
-  
+  at::checkScalarTypes(__func__, points_arg, {at::kShort, at::kInt});
+
   int64_t num_points = points.size(0);
   at::Tensor morton_codes = at::zeros({num_points}, at::device(at::kCUDA).dtype(at::kLong));
-  points_to_morton_cuda_impl(points, morton_codes);
+  if (num_points > 0)
+    points_to_morton_cuda_impl(points, morton_codes);
   return morton_codes;
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -70,11 +74,13 @@ at::Tensor points_to_corners_cuda(at::Tensor points) {
   at::TensorArg points_arg{points, "points", 1};
   at::checkAllSameGPU(__func__, {points_arg});
   at::checkAllContiguous(__func__, {points_arg});
-  at::checkScalarType(__func__, points_arg, at::kShort);
-  
+  at::checkScalarTypes(__func__, points_arg, {at::kShort, at::kInt});
+
+  // corners of the points' level need one more bit: the caller keeps level + 1 within the dtype
   int64_t num = points.size(0);
-  at::Tensor corners = at::zeros({num, 8, 3}, at::device(at::kCUDA).dtype(at::kShort));
-  points_to_corners_cuda_impl(points, corners);
+  at::Tensor corners = at::zeros({num, 8, 3}, points.options());
+  if (num > 0)
+    points_to_corners_cuda_impl(points, corners);
   return corners;
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -98,7 +104,7 @@ at::Tensor interpolate_trilinear_cuda(
   at::checkAllContiguous(__func__, {coords_arg, pidx_arg, points_arg, trinkets_arg, feats_arg});
   at::checkScalarType(__func__, coords_arg, at::kFloat);
   at::checkScalarType(__func__, pidx_arg, at::kInt);
-  at::checkScalarType(__func__, points_arg, at::kShort);
+  at::checkScalarTypes(__func__, points_arg, {at::kShort, at::kInt});
   at::checkScalarType(__func__, trinkets_arg, at::kInt);
   at::checkScalarTypes(__func__, feats_arg, {at::kHalf, at::kFloat, at::kDouble});
   at::checkDim(__func__, coords_arg, 3);
@@ -111,7 +117,8 @@ at::Tensor interpolate_trilinear_cuda(
   int64_t num_samples = coords.size(1);
   int64_t feat_dim = feats.size(1);
   at::Tensor feats_out = at::zeros({num_voxels, num_samples, feat_dim}, feats.options());
-  interpolate_trilinear_cuda_impl(coords, pidx, points, trinkets, feats, feats_out, level);
+  if (num_voxels * num_samples > 0)
+    interpolate_trilinear_cuda_impl(coords, pidx, points, trinkets, feats, feats_out, level);
   return feats_out;
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -125,11 +132,12 @@ at::Tensor coords_to_trilinear_cuda(at::Tensor coords, at::Tensor points) {
   at::checkAllSameGPU(__func__, {coords_arg, points_arg});
   at::checkAllContiguous(__func__, {coords_arg, points_arg});
   at::checkScalarType(__func__, coords_arg, at::kFloat);
-  at::checkScalarType(__func__, points_arg, at::kShort);
-  
+  at::checkScalarTypes(__func__, points_arg, {at::kShort, at::kInt});
+
   int64_t num = coords.size(0);
   at::Tensor coeffs = at::zeros({num, 8}, at::device(at::kCUDA).dtype(at::kFloat));
-  coords_to_trilinear_cuda_impl(coords, points, coeffs);
+  if (num > 0)
+    coords_to_trilinear_cuda_impl(coords, points, coeffs);
   return coeffs;
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);

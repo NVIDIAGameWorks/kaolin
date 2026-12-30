@@ -33,6 +33,7 @@
 #include "./ops/spc/feature_grids.h"
 #include "./render/spc/raytrace.h"
 #include "./ops/spc/query.h"
+#include "./ops/spc/dual.h"
 #include "./ops/spc/point_utils.h"
 #include "./ops/spc/recon.h"
 #include "./ops/spc/bf.h"
@@ -54,7 +55,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     py::module ops_conversions = ops.def_submodule("conversions");
     ops_conversions.def("unbatched_mcube_forward_cuda", &unbatched_mcube_forward_cuda);
     ops_conversions.def("mesh_to_spc_cuda", &mesh_to_spc_cuda);
-    ops_conversions.def("gs_to_spc_cuda", &gs_to_spc_cuda);
+    ops_conversions.def("gs_to_spc_cuda", &gs_to_spc_cuda,
+                        py::arg("means3D"), py::arg("scales"), py::arg("rotations"),
+                        py::arg("iso"), py::arg("tol"), py::arg("level"),
+                        py::arg("point_dtype") = at::kShort);
     ops_conversions.def("integrate_gs_cuda", &integrate_gs_cuda);
     py::class_<MISE>(ops_conversions, "Mise")
       .def(py::init<int32_t, int32_t, double>(),
@@ -65,11 +69,17 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("get_resolution", &MISE::get_resolution);
     py::module ops_spc = ops.def_submodule("spc");
 #if WITH_CUDA
+    // deepest octree level whose point coordinates fit int16 / int32 points
+    ops_spc.attr("MAX_LEVELS_INT16") = KAOLIN_SPC_MAX_LEVELS;
+    ops_spc.attr("MAX_LEVELS_INT32") = KAOLIN_SPC_MAX_LEVELS_INT32;
     ops_spc.def("query_cuda", &query_cuda);
     ops_spc.def("query_multiscale_cuda", &query_multiscale_cuda);
     ops_spc.def("query_cuda_empty", &query_cuda_empty);
+    ops_spc.def("query_adaptive_cuda", &query_adaptive_cuda);
+    ops_spc.def("make_dual_octree_cuda", &make_dual_octree_cuda);
     ops_spc.def("points_to_morton_cuda", &points_to_morton_cuda);
-    ops_spc.def("morton_to_points_cuda", &morton_to_points_cuda);
+    ops_spc.def("morton_to_points_cuda", &morton_to_points_cuda,
+                py::arg("morton_codes"), py::arg("point_dtype") = at::kShort);
     ops_spc.def("interpolate_trilinear_cuda", &interpolate_trilinear_cuda);
     ops_spc.def("coords_to_trilinear_cuda", &coords_to_trilinear_cuda);
     //ops_spc.def("coord_to_trilinear_jacobian_cuda", &coord_to_trilinear_jacobian_cuda);
@@ -93,7 +103,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     ops_spc.def("points_to_octree", &points_to_octree);
     ops_spc.def("morton_to_octree", &morton_to_octree);
     ops_spc.def("scan_octrees_cuda", &scan_octrees_cuda);
-    ops_spc.def("generate_points_cuda", &generate_points_cuda);
+    ops_spc.def("generate_points_cuda", &generate_points_cuda,
+                py::arg("octrees"), py::arg("pyramids"), py::arg("exsum"),
+                py::arg("point_dtype") = at::kShort);
     ops_spc.def("Conv3d_forward", &Conv3d_forward);
     ops_spc.def("Conv3d_backward", &Conv3d_backward);
     ops_spc.def("ConvTranspose3d_forward", &ConvTranspose3d_forward);

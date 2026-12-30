@@ -82,7 +82,7 @@ def conv3d(octrees, point_hierarchies, level, pyramids, exsum, input,
         octrees (torch.ByteTensor):
             :ref:`packed` octrees of shape :math:`(\text{num_bytes})`.
             See :ref:`octree <spc_octree>`.
-        point_hierarchies (torch.ShortTensor):
+        point_hierarchies (torch.ShortTensor or torch.IntTensor):
             :ref:`packed` point hierarchies of shape :math:`(\text{num_points})`.
             See :ref:`point_hierarchies <spc_points>`.
         level (int):
@@ -105,9 +105,10 @@ def conv3d(octrees, point_hierarchies, level, pyramids, exsum, input,
         weight (torch.FloatTensor):
             filter of shape :math:`(\text{kernel_vectors.shape[0]}, \text{in_channels},
             \text{self.out_channels})`.
-        kernel_vectors (torch.ShortTensor):
+        kernel_vectors (torch.ShortTensor or torch.IntTensor):
             A tensor of 3D offsets that define the shape of the kernel,
-            of shape :math:`(\text{num_weights}, 3)`.
+            of shape :math:`(\text{num_weights}, 3)`, converted to the dtype of
+            ``point_hierarchies`` if needed.
             See :ref:`kernel creation <kernel-text>`.
         jump (int, optional):
             The difference between the input and output levels for the convolution.
@@ -158,9 +159,10 @@ class Conv3d(nn.Module):
             The number of channels in the input tensor.
         out_channels (int):
             The number of channels in the output tensor.
-        kernel_vectors (torch.ShortTensor):
+        kernel_vectors (torch.ShortTensor or torch.IntTensor):
             A tensor of 3D offsets that define the shape of the kernel,
-            of shape :math:`(\text{num_weights}, 3)`.
+            of shape :math:`(\text{num_weights}, 3)`, converted to the dtype of
+            ``point_hierarchies`` if needed.
             See :ref:`kernel creation <kernel-text>`.
         jump (int, optional):
             The difference between the input and output levels for the convolution.
@@ -204,7 +206,7 @@ class Conv3d(nn.Module):
                 :ref:`packed` octrees of shape :math:`(\text{num_bytes})`.
                 See :ref:`octree <spc_octree>`.
 
-            point_hierarchies (torch.ShortTensor):
+            point_hierarchies (torch.ShortTensor or torch.IntTensor):
                 :ref:`packed` point hierarchies of shape :math:`(\text{num_points})`.
                 See :ref:`point_hierarchies <spc_points>`.
 
@@ -307,7 +309,7 @@ def conv_transpose3d(octrees, point_hierarchies, level, pyramids, exsum,
             :ref:`packed` octrees of shape :math:`(\text{num_bytes})`.
             See :ref:`octree <spc_octree>`.
 
-        point_hierarchies (torch.ShortTensor):
+        point_hierarchies (torch.ShortTensor or torch.IntTensor):
             :ref:`packed` point hierarchies of shape :math:`(\text{num_points})`.
             See :ref:`point_hierarchies <spc_points>`.
 
@@ -336,9 +338,10 @@ def conv_transpose3d(octrees, point_hierarchies, level, pyramids, exsum,
             filter of shape :math:`(\text{kernel_vectors.shape[0]}, \text{in_channels},
             \text{self.out_channels})`.
 
-        kernel_vectors (torch.ShortTensor):
+        kernel_vectors (torch.ShortTensor or torch.IntTensor):
             A tensor of 3D offsets that define the shape of the kernel,
-            of shape :math:`(\text{num_weights}, 3)`.
+            of shape :math:`(\text{num_weights}, 3)`, converted to the dtype of
+            ``point_hierarchies`` if needed.
             See :ref:`kernel creation <kernel-text>`.
 
         jump (int, optional):
@@ -384,9 +387,10 @@ class ConvTranspose3d(nn.Module):
         out_channels (int):
             The number of channels in the output tensor.
 
-        kernel_vectors (torch.ShortTensor):
+        kernel_vectors (torch.ShortTensor or torch.IntTensor):
             A tensor of 3D offsets that define the shape of the kernel,
-            of shape :math:`(\text{num_weights}, 3)`.
+            of shape :math:`(\text{num_weights}, 3)`, converted to the dtype of
+            ``point_hierarchies`` if needed.
             See :ref:`kernel creation <kernel-text>`.
 
         jump (int, optional):
@@ -431,7 +435,7 @@ class ConvTranspose3d(nn.Module):
                 :ref:`packed` octrees of shape :math:`(\text{num_bytes})`.
                 See :ref:`octree <spc_octree>`.
 
-            point_hierarchies (torch.ShortTensor):
+            point_hierarchies (torch.ShortTensor or torch.IntTensor):
                 :ref:`packed` point hierarchies of shape :math:`(\text{num_points})`.
                 See :ref:`point_hierarchies <spc_points>`.
 

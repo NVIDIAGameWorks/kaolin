@@ -19,6 +19,8 @@ import torch
 import kaolin as kal
 from kaolin.ops.conversions import trianglemeshes_to_voxelgrids, unbatched_mesh_to_spc
 from kaolin.utils.testing import FLOAT_TYPES
+from kaolin import _C
+from kaolin.ops.spc import scan_octrees, generate_points, point_dtype_for_level, unbatched_get_level_points
 
 
 @pytest.mark.parametrize('device, dtype', FLOAT_TYPES)
@@ -368,3 +370,42 @@ class TestUnbatchedMeshToSpc:
         assert torch.equal(face_idx, expected_face_idx)
         assert torch.allclose(bary_w, expected_bary_w, atol=1e-3, rtol=1e-3)
 
+# ---------------------------------------------------------------------------------------
+# int32 (int3) point coordinates: identical to int16 where both fit, and correct for
+# octrees deeper than 15 levels (up to 21).
+# ---------------------------------------------------------------------------------------
+
+MAX16 = _C.ops.spc.MAX_LEVELS_INT16
+MAX32 = _C.ops.spc.MAX_LEVELS_INT32
+
+def _scan(octree):
+    return scan_octrees(octree, torch.tensor([len(octree)], dtype=torch.int32))
+
+def _as_set(points):
+    return set(map(tuple, points.long().cpu().tolist()))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+class TestDeepMeshToSpc:
+    def test_mesh_to_spc(self):
+        tri = torch.tensor([[[0.1, 0.1, 0.1], [0.1 + 2e-3, 0.1, 0.1], [0.1, 0.1 + 2e-3, 0.1 + 1e-3]]],
+                           device='cuda')
+        prev = None
+        for level in (15, 16, 18):
+            octree = unbatched_mesh_to_spc(tri, level)[0]
+            max_level, pyramid, exsum = _scan(octree)
+            assert max_level == level
+            ph = generate_points(octree, pyramid, exsum)
+            assert ph.dtype == point_dtype_for_level(level)
+            leaves = unbatched_get_level_points(ph, pyramid[0], level).long()
+            # every leaf box overlaps the triangle's bounding box
+            lo = ((leaves.double()) / 2 ** level * 2 - 1)
+            hi = ((leaves.double() + 1) / 2 ** level * 2 - 1)
+            tmin, tmax = tri[0].double().min(0).values, tri[0].double().max(0).values
+            assert ((hi >= tmin) & (lo <= tmax)).all()
+            if prev is not None and level == prev[0] + 1:
+                parents = torch.div(leaves, 2, rounding_mode='floor')
+                assert _as_set(parents) <= prev[1]
+            prev = (level, _as_set(leaves))
+        with pytest.raises(RuntimeError):
+            unbatched_mesh_to_spc(tri, MAX32 + 1)

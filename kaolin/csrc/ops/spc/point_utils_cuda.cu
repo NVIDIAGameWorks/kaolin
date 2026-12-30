@@ -20,12 +20,14 @@
 
 #include "../../spc_math.h"
 #include "../../spc_utils.cuh"
+#include "../../utils.h"
 
 namespace kaolin {
 
+template<typename point_t>
 __global__ void points_to_corners_cuda_kernel(
-    const point_data* point,
-    point_data* corners,
+    const point_t* point,
+    point_t* corners,
     const int64_t num_points
 ){
     int64_t idx = blockIdx.x*blockDim.x + threadIdx.x;
@@ -42,11 +44,11 @@ __global__ void points_to_corners_cuda_kernel(
     }
 }
 
-template<typename scalar_t>
+template<typename scalar_t, typename point_t>
 __global__ void interpolate_trilinear_cuda_kernel(
     const float3* coords, // num_voxels, num_samples, 3
     const int32_t* pidx, // num_voxels
-    const point_data* points, // point_hierarchy_size, 3
+    const point_t* points, // point_hierarchy_size, 3
     const int32_t* trinkets, // point_hierarchy_size, 8
     const scalar_t* feature_in, // num_feats, feature_dim
     scalar_t* feature_out, // num_voxels, num_samples, feature_dim
@@ -64,7 +66,7 @@ __global__ void interpolate_trilinear_cuda_kernel(
         int32_t _i = pidx[i / num_samples];
 
         if (_i > -1) {
-            point_data point = points[_i];
+            point_t point = points[_i];
             int32_t trinket[8]; 
             
             memcpy(&trinket, trinkets + (_i*8), sizeof(int32_t)*8);
@@ -99,10 +101,10 @@ __global__ void interpolate_trilinear_cuda_kernel(
     }
 }
 
-template<typename scalar_t>
+template<typename scalar_t, typename point_t>
 __global__ void coords_to_trilinear_cuda_kernel(
     const float3* coords,
-    const point_data* points,
+    const point_t* points,
     scalar_t* coeffs,
     const int64_t num_coords
 ){
@@ -174,18 +176,22 @@ __global__ void coords_to_trilinear_jacobian_cuda_kernel(
 
 void morton_to_points_cuda_impl(at::Tensor morton_codes, at::Tensor points) {
     int64_t num_points = morton_codes.size(0);
-    morton_to_points_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
-        reinterpret_cast<morton_code*>(morton_codes.data_ptr<int64_t>()),
-        reinterpret_cast<point_data*>(points.data_ptr<short>()),
-        num_points);
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "morton_to_points_cuda", [&] {
+        morton_to_points_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
+            reinterpret_cast<morton_code*>(morton_codes.data_ptr<int64_t>()),
+            reinterpret_cast<point_t*>(points.data_ptr()),
+            num_points);
+    });
 }
 
 void points_to_morton_cuda_impl(at::Tensor points, at::Tensor morton_codes) {
     int64_t num_points = points.size(0);
-    points_to_morton_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
-        reinterpret_cast<point_data*>(points.data_ptr<short>()),
-        reinterpret_cast<morton_code*>(morton_codes.data_ptr<int64_t>()),
-        num_points);
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "points_to_morton_cuda", [&] {
+        points_to_morton_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
+            reinterpret_cast<point_t*>(points.data_ptr()),
+            reinterpret_cast<morton_code*>(morton_codes.data_ptr<int64_t>()),
+            num_points);
+    });
 }
 
 void interpolate_trilinear_cuda_impl(
@@ -205,12 +211,13 @@ void interpolate_trilinear_cuda_impl(
 
     int num_threads = 128;
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(feats_in.scalar_type(), "interpolate_trilinear_cuda", ([&] {
+      KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "interpolate_trilinear_cuda", [&] {
         const at::cuda::OptionalCUDAGuard device_guard(at::device_of(feats_out));
         auto stream = at::cuda::getCurrentCUDAStream();
-        interpolate_trilinear_cuda_kernel<scalar_t><<<(num + num_threads - 1) / num_threads, num_threads, 0, stream>>>(
+        interpolate_trilinear_cuda_kernel<scalar_t, point_t><<<(num + num_threads - 1) / num_threads, num_threads, 0, stream>>>(
             reinterpret_cast<float3*>(coords.data_ptr<float>()),
             pidx.data_ptr<int32_t>(),
-            reinterpret_cast<point_data*>(points.data_ptr<short>()),
+            reinterpret_cast<point_t*>(points.data_ptr()),
             trinkets.data_ptr<int32_t>(),
             feats_in.data_ptr<scalar_t>(),
             feats_out.data_ptr<scalar_t>(),
@@ -219,6 +226,7 @@ void interpolate_trilinear_cuda_impl(
             num_samples,
             num
         );
+      });
     }));
 }
 
@@ -230,14 +238,16 @@ void coords_to_trilinear_cuda_impl(
 ) {
     int64_t num_coords = coords.size(0);
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(coeffs.scalar_type(), "coords_to_trilinear_cuda", ([&] {
+      KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "coords_to_trilinear_cuda", [&] {
         const at::cuda::OptionalCUDAGuard device_guard(at::device_of(coeffs));
         auto stream = at::cuda::getCurrentCUDAStream();
-        coords_to_trilinear_cuda_kernel<scalar_t><<<(num_coords + 1023) / 1024, 1024, 0, stream>>>(
+        coords_to_trilinear_cuda_kernel<scalar_t, point_t><<<(num_coords + 1023) / 1024, 1024, 0, stream>>>(
             reinterpret_cast<float3*>(coords.data_ptr<float>()),
-            reinterpret_cast<point_data*>(points.data_ptr<short>()),
+            reinterpret_cast<point_t*>(points.data_ptr()),
             coeffs.data_ptr<scalar_t>(),
             num_coords
         );
+      });
     }));
 }
 
@@ -258,11 +268,13 @@ void points_to_corners_cuda_impl(
     at::Tensor corners
 ) {
     int64_t num_points = points.size(0);
-    points_to_corners_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
-        reinterpret_cast<point_data*>(points.data_ptr<short>()),
-        reinterpret_cast<point_data*>(corners.data_ptr<short>()),
-        num_points
-    );
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "points_to_corners_cuda", [&] {
+        points_to_corners_cuda_kernel<<<(num_points + 1023) / 1024, 1024>>>(
+            reinterpret_cast<point_t*>(points.data_ptr()),
+            reinterpret_cast<point_t*>(corners.data_ptr()),
+            num_points
+        );
+    });
 }
 
 } // namespace kaolin

@@ -36,14 +36,30 @@ static inline __host__ __device__ float rsqrtf(float a) {
 
 // limit induced by use of short for point coordinates
 #define KAOLIN_SPC_MAX_LEVELS           15
+// limit induced by use of int for point coordinates: 3*21 = 63 bits keeps morton codes
+// positive as int64, so signed sorts (torch.sort, CUB radix sort) stay correct.
+// This is also the deepest octree any SPC op accepts.
+#define KAOLIN_SPC_MAX_LEVELS_INT32     21
 
 typedef unsigned char       uchar;
 typedef unsigned short      ushort;
 typedef unsigned int        uint;
 
 typedef uint64_t            morton_code;
-typedef short3              point_data;
+typedef short3              point_data;   // default (int16) point type
 typedef ulong3               tri_index;
+
+// SPC point coordinate types: short3 (torch.int16, the default) or int3 (torch.int32).
+// kMaxLevels is the deepest level whose coordinates [0, 2^level) the type can hold.
+template<typename point_t> struct SpcPoint;
+template<> struct SpcPoint<short3> {
+  typedef int16_t scalar;
+  static constexpr int kMaxLevels = KAOLIN_SPC_MAX_LEVELS;
+};
+template<> struct SpcPoint<int3> {
+  typedef int32_t scalar;
+  static constexpr int kMaxLevels = KAOLIN_SPC_MAX_LEVELS_INT32;
+};
 
 typedef struct {
   float m[3][3];
@@ -57,66 +73,80 @@ typedef struct {
   float m[4][4];
 } float4x4;
 
-static __inline__ __host__ __device__ point_data make_point_data(short x, short y, short z) {
-  point_data p;
+// Point helpers are named functions rather than operators: helper_math.h defines int3
+// operators, which would collide if both headers met in one translation unit.
+template<typename point_t = point_data>
+static __inline__ __host__ __device__ point_t make_point_data(
+    typename SpcPoint<point_t>::scalar x,
+    typename SpcPoint<point_t>::scalar y,
+    typename SpcPoint<point_t>::scalar z) {
+  point_t p;
   p.x = x; p.y = y; p.z = z;
   return p;
 }
 
-static __inline__ __host__ __device__ point_data add_point_data(point_data a, point_data b) {
-  point_data p;
+template<typename point_t>
+static __inline__ __host__ __device__ point_t add_point_data(point_t a, point_t b) {
+  point_t p;
   p.x = a.x + b.x;
   p.y = a.y + b.y;
   p.z = a.z + b.z;
   return p;
 }
 
-static __inline__ __host__ __device__ point_data sub_point_data(point_data a, point_data b) {
-  point_data p;
+template<typename point_t>
+static __inline__ __host__ __device__ point_t sub_point_data(point_t a, point_t b) {
+  point_t p;
   p.x = a.x - b.x;
   p.y = a.y - b.y;
   p.z = a.z - b.z;
   return p;
 }
 
-static __inline__ __host__ __device__ point_data mul_point_data(int s, point_data a) {
-  point_data p;
+template<typename point_t>
+static __inline__ __host__ __device__ point_t mul_point_data(int s, point_t a) {
+  point_t p;
   p.x = s * a.x;
   p.y = s * a.y;
   p.z = s * a.z;
   return p;
 }
 
-static __inline__ __host__ __device__ point_data div_point_data(point_data a, int s) {
-  point_data p;
+template<typename point_t>
+static __inline__ __host__ __device__ point_t div_point_data(point_t a, int s) {
+  point_t p;
   p.x = a.x / s;
   p.y = a.y / s;
   p.z = a.z / s;
   return p;
 }
 
-static __inline__ __host__ __device__ morton_code to_morton(point_data V) {
+// The loop bound must be the point type's own limit: coordinates are sign-extended into
+// the morton code, so looping a negative short past bit 15 would set extra high bits.
+template<typename point_t>
+static __inline__ __host__ __device__ morton_code to_morton(point_t V) {
   morton_code mcode = 0;
 
-  for (uint i = 0; i < KAOLIN_SPC_MAX_LEVELS; i++) {
+  for (uint i = 0; i < SpcPoint<point_t>::kMaxLevels; i++) {
     uint i2 = i + i;
     morton_code x = V.x;
     morton_code y = V.y;
     morton_code z = V.z;
 
-    mcode |= (z&(0x1 << i)) << i2;
-    mcode |= (y&(0x1 << i)) << ++i2;
-    mcode |= (x&(0x1 << i)) << ++i2;
+    mcode |= (z&(morton_code(1) << i)) << i2;
+    mcode |= (y&(morton_code(1) << i)) << ++i2;
+    mcode |= (x&(morton_code(1) << i)) << ++i2;
   }
 
   return mcode;
 }
 
 
-static __inline__ __host__ __device__ point_data to_point(morton_code mcode) {
-  point_data p = make_point_data(0, 0, 0);
+template<typename point_t = point_data>
+static __inline__ __host__ __device__ point_t to_point(morton_code mcode) {
+  point_t p = make_point_data<point_t>(0, 0, 0);
 
-  for (int i = 0; i < KAOLIN_SPC_MAX_LEVELS; i++) {
+  for (int i = 0; i < SpcPoint<point_t>::kMaxLevels; i++) {
     p.x |= (mcode&(0x1ll << (3 * i + 2))) >> (2 * i + 2);
     p.y |= (mcode&(0x1ll << (3 * i + 1))) >> (2 * i + 1);
     p.z |= (mcode&(0x1ll << (3 * i + 0))) >> (2 * i + 0);
@@ -482,7 +512,8 @@ static __inline__ __host__ __device__ float4 operator* (const float4x4 m, const 
   );
 }
 
-__device__ inline void transform_corners(point_data V, float4x4 T, float4 pos[8])
+template<typename point_t>
+__device__ inline void transform_corners(point_t V, float4x4 T, float4 pos[8])
 {
 	float4 X = make_float4(1.0f, 0.0f, 0.0f, 0.0f) * T;
 	float4 Y = make_float4(0.0f, 1.0f, 0.0f, 0.0f) * T;
@@ -501,7 +532,8 @@ __device__ inline void transform_corners(point_data V, float4x4 T, float4 pos[8]
 	pos[7] = pos[6] + Z;
 }
 
-inline __device__ void voxel_extent(point_data V, float4x4 T, float3* minExtent, float3* maxExtent)
+template<typename point_t>
+inline __device__ void voxel_extent(point_t V, float4x4 T, float3* minExtent, float3* maxExtent)
 {
 	float4 pos[8];
 

@@ -31,6 +31,10 @@
 #define CHECK_SHORT(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Short, #x " must be short")
 #define CHECK_INT(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Int, #x " must be int")
 #define CHECK_LONG(x) TORCH_CHECK(x.scalar_type() == at::ScalarType::Long, #x " must be long")
+// SPC point coordinates: int16 (default) or int32 (deep octrees, see SpcPoint in spc_math.h)
+#define CHECK_POINT_DTYPE(x) \
+  TORCH_CHECK(x.scalar_type() == at::ScalarType::Short || x.scalar_type() == at::ScalarType::Int, \
+              #x " must be int16 or int32")
 
 #define CHECK_DIMS(x, d) TORCH_CHECK(x.dim() == d, #x " must have " #d " dims")
 #define CHECK_SIZE(x, d, s) \

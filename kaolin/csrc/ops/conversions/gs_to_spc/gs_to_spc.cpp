@@ -17,6 +17,10 @@
 #include <ATen/ATen.h>
 
 #include "../../../check.h"
+#ifdef WITH_CUDA
+#include "../../../spc_math.h"
+#include "../../../utils.h"
+#endif
 
 namespace kaolin {
 
@@ -28,7 +32,8 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
   const at::Tensor& rotations,
   const float iso,
   const float tol,
-  const uint32_t target_level);
+  const uint32_t target_level,
+  const at::ScalarType point_dtype);
 
 at::Tensor integrate_gs_cuda_impl(
   const at::Tensor& points,
@@ -48,7 +53,8 @@ gs_to_spc_cuda(
   const at::Tensor& rotations,
   const float iso,
   const float tol,
-  const uint32_t level) {
+  const uint32_t level,
+  const at::ScalarType point_dtype) {
 #ifdef WITH_CUDA
   at::TensorArg means3D_arg{means3D, "means3D", 1};
   at::TensorArg scales_arg{scales, "scales", 2};
@@ -72,8 +78,12 @@ gs_to_spc_cuda(
   at::checkSize(__func__, means3D_arg, {num_gaussians, 3});
   at::checkSize(__func__, scales_arg, {num_gaussians, 3});
   at::checkSize(__func__, rotations_arg, {num_gaussians, 4});
+  const int max_levels = KAOLIN_SPC_POINT_MAX_LEVELS(point_dtype);
+  TORCH_CHECK(static_cast<int>(level) <= max_levels,
+              "gs_to_spc: level ", level, " is above the maximum of ", max_levels,
+              " for ", point_dtype, " points");
 
-  return gs_to_spc_cuda_impl(means3D, scales, rotations, iso, tol, level);
+  return gs_to_spc_cuda_impl(means3D, scales, rotations, iso, tol, level, point_dtype);
 
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -110,7 +120,7 @@ at::Tensor integrate_gs_cuda(
       cov3Dinv_arg,
       opacities_arg});
 
-  at::checkScalarType(__func__, points_arg, at::kShort);
+  at::checkScalarTypes(__func__, points_arg, {at::kShort, at::kInt});
   at::checkScalarType(__func__, gaus_id_arg, at::kLong);
   at::checkScalarType(__func__, means3D_arg, at::kFloat);
   at::checkAllSameType(__func__, {
@@ -125,6 +135,10 @@ at::Tensor integrate_gs_cuda(
   at::checkSize(__func__, means3D_arg, {num_gaussians, 3});
   at::checkSize(__func__, cov3Dinv_arg, {num_gaussians, 6});
   at::checkNumel(__func__, opacities_arg, num_gaussians);
+  const int max_levels = KAOLIN_SPC_POINT_MAX_LEVELS(points.scalar_type());
+  TORCH_CHECK(static_cast<int>(level) <= max_levels,
+              "integrate_gs: level ", level, " is above the maximum of ", max_levels,
+              " for ", points.scalar_type(), " points");
 
   return integrate_gs_cuda_impl(points, gaus_id, means3D, cov3Dinv, opacities, level, step);
 #else

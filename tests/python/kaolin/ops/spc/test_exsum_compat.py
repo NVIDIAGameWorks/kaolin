@@ -20,7 +20,7 @@ import kaolin
 from kaolin.ops.spc import (scan_octrees, generate_points, unbatched_query,
                             unbatched_points_to_octree, bits_to_uint8)
 from kaolin.ops.spc.exsum_compat import (ensure_current_exsum, current_to_legacy,
-                                          octree_byte_lengths_from_pyramid)
+                                         octree_byte_lengths_from_pyramid)
 from kaolin.rep import Spc
 
 
@@ -85,6 +85,15 @@ class TestConversionHelpers:
         _, pyramid, _ = scan_octrees(batched_octrees, batched_lengths)
         byte_lengths = octree_byte_lengths_from_pyramid(pyramid)
         assert torch.equal(byte_lengths.cpu(), batched_lengths.long())
+
+    def test_byte_lengths_from_pyramid_single_voxel(self):
+        # the level-0 octree [0] has 1 byte, but its pyramid's cumulative byte count at
+        # max_level is 0: the clamp recovers the 1 (unbatched, and a batch of two)
+        for n in (1, 2):
+            octrees = torch.zeros(n, dtype=torch.uint8, device='cuda')
+            lengths = torch.ones(n, dtype=torch.int32)
+            _, pyramid, _ = scan_octrees(octrees, lengths)
+            assert octree_byte_lengths_from_pyramid(pyramid).tolist() == [1] * n
 
     def test_bad_length_raises(self, batched_octrees, batched_lengths):
         _, _, current = scan_octrees(batched_octrees, batched_lengths)

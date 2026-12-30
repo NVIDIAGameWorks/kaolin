@@ -81,7 +81,8 @@ class Spc(object):
     ``max_level`` is an integer which specifies how many recursive levels an octree should have.
 
     ``point_hierarchies``, ``pyramid``, ``exsum`` are auxilary structures, which are generated upon request and
-    enable efficient indexing to SPC entries.
+    enable efficient indexing to SPC entries. Generated ``point_hierarchies`` are ``torch.int16`` for octrees
+    up to level 15 and ``torch.int32`` for deeper ones (up to level 21).
     """
 
     KEYS = {'octrees', 'lengths', 'max_level', 'pyramids', 'exsum', 'point_hierarchies'}
@@ -118,13 +119,21 @@ class Spc(object):
 
         if point_hierarchies is not None:
             assert isinstance(point_hierarchies, torch.Tensor) and \
-                point_hierarchies.dtype == torch.short, \
-                "point_hierarchies must be a ShortTensor."
+                point_hierarchies.dtype in (torch.short, torch.int), \
+                "point_hierarchies must be a ShortTensor or an IntTensor."
             assert (point_hierarchies.ndim == 2 and
                     point_hierarchies.shape[1] == 3), \
                 "point_hierarchies must be of shape (num_nodes, 3)."
             assert point_hierarchies.device == octrees.device, \
                 "point_hierarchies must be on the same device than octrees."
+            # int16 coordinates hold levels up to 15; deeper octrees need int32
+            level = max_level if max_level is not None else \
+                (pyramids.shape[2] - 2 if pyramids is not None else None)
+            if level is not None and point_hierarchies.dtype == torch.short:
+                max_levels = kaolin._C.ops.spc.MAX_LEVELS_INT16
+                assert level <= max_levels, \
+                    f"int16 point_hierarchies hold levels up to {max_levels}, got max_level " \
+                    f"{level}: use torch.int32 (see kaolin.ops.spc.point_dtype_for_level)."
 
         if features is not None:
             assert isinstance(features, torch.Tensor), \
@@ -202,6 +211,7 @@ class Spc(object):
     def _apply_generate_points(self):
         # to break circular dependency
         from ..ops.spc import generate_points
+        # int16 points up to level 15, int32 beyond (see point_dtype_for_level)
         self._point_hierarchies = generate_points(self.octrees, self.pyramids, self.exsum)
 
     @property

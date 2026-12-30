@@ -18,6 +18,7 @@
 
 #ifdef WITH_CUDA
 #include "../../spc_math.h"
+#include "../../utils.h"
 #endif
 
 #include <ATen/ATen.h>
@@ -27,7 +28,6 @@ namespace kaolin {
 #define CHECK_TRIPLE(x) TORCH_CHECK(x.dim() == 2 && x.size(1) == 3, #x " is not Nx3")
 
 #define CHECK_OCTREES(x) CHECK_BYTE(x); CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
-#define CHECK_POINTS(x) CHECK_SHORT(x); CHECK_TRIPLE(x); CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
 #define CHECK_INPUT(x) CHECK_FLOAT(x) CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
 
 using namespace at::indexing;
@@ -35,14 +35,15 @@ using namespace at::indexing;
 #ifdef WITH_CUDA
 uint64_t GetStorageBytesX(void* d_temp_storage, uint32_t* d_Info, uint32_t* d_PrefixSum, uint32_t max_total_points);
 
+template<typename point_t>
 void Conv3d_forward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint32_t*     dP,
     float*     Input, int N,
     float*     Output, int M,
     float*     Params,
-    point_data* Kvec, uint32_t Ksize,
+    point_t* Kvec, uint32_t Ksize,
     int     Jump,
     int     Qlevel,
     int     Olevel,
@@ -57,15 +58,16 @@ void Conv3d_forward_cuda(
     int*    d_InmapX,
     int*    d_OutmapX);
 
+template<typename point_t>
 void Conv3d_backward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint32_t*     dP,
     float*     Input, int N,
     float*     Grad_Inputs,
     float*     Grad_Outputs, int M,
     float*     Params, float* Grad_Params,
-    point_data* Kvec, uint32_t Ksize,
+    point_t* Kvec, uint32_t Ksize,
     int     Jump,
     int     Plevel,
     int     Olevel,
@@ -80,14 +82,15 @@ void Conv3d_backward_cuda(
     int*    d_InmapX,
     int*    d_OutmapX);
 
+template<typename point_t>
 void ConvTranspose3d_forward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint32_t*     dP,
     float*     Input, int N,
     float*     Output, int M,
     float*     Params,
-    point_data* Kvec, uint32_t Ksize,
+    point_t* Kvec, uint32_t Ksize,
     int     Jump,
     int     Qlevel,
     int     Olevel,
@@ -102,15 +105,16 @@ void ConvTranspose3d_forward_cuda(
     int*    d_InmapX,
     int*    d_OutmapX);
 
+template<typename point_t>
 void ConvTranspose3d_backward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint32_t*     dP,
     float*     Input, int N,
     float*     Grad_Inputs,
     float*     Grad_Outputs, int M,
     float*     Params, float* Grad_Params,
-    point_data* Kvec, uint32_t Ksize,
+    point_t* Kvec, uint32_t Ksize,
     int     Jump,
     int     Plevel,
     int     Olevel,
@@ -150,7 +154,11 @@ std::tuple<at::Tensor, int> Conv3d_forward(
 
   uint32_t kernel_vectors_size = params.size(0);
   assert(kernel_vectors_size == kernel_vectors.size(0));
-  point_data* Kvec = (point_data*)kernel_vectors.data_ptr<short>();
+  // kernel vectors are integer coordinate offsets, int16 (as callers build them) or int32,
+  // converted to the points' dtype; any other dtype would be silently truncated
+  CHECK_POINT_DTYPE(points);
+  CHECK_POINT_DTYPE(kernel_vectors);
+  at::Tensor kvec = kernel_vectors.to(points.scalar_type()).contiguous();
 
   uint32_t N = params.size(1);
   assert(N == inputs.size(1));
@@ -201,22 +209,23 @@ std::tuple<at::Tensor, int> Conv3d_forward(
   int* inmapX = ImapX.data_ptr<int>();
   int* outmapX = OmapX.data_ptr<int>();
 
-  point_data* d_Proot = reinterpret_cast<point_data*>(points.data_ptr<short>());
   uchar* dO = octree.data_ptr<uchar>();
   uint32_t* dEx = reinterpret_cast<uint32_t*>(exsum.data_ptr<int>());
 
-  Conv3d_forward_cuda(
-    d_Proot, dO, dEx,
-    X, N, Y, M, Params, Kvec, kernel_vectors_size, jump,
-    Qlevel, Olevel, BatchSize, Pyramid,
-    d_Info,
-    d_PrefixSum,
-    d_temp_storage,
-    temp_storage_bytes,
-    inmap,
-    outmap,
-    inmapX,
-    outmapX);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "Conv3d_forward", [&] {
+    Conv3d_forward_cuda<point_t>(
+      reinterpret_cast<point_t*>(points.data_ptr()), dO, dEx,
+      X, N, Y, M, Params, reinterpret_cast<point_t*>(kvec.data_ptr()), kernel_vectors_size, jump,
+      Qlevel, Olevel, BatchSize, Pyramid,
+      d_Info,
+      d_PrefixSum,
+      d_temp_storage,
+      temp_storage_bytes,
+      inmap,
+      outmap,
+      inmapX,
+      outmapX);
+  });
 
   return std::tuple<at::Tensor, int>{outputs, Plevel};
 #else
@@ -249,7 +258,11 @@ std::vector<at::Tensor> Conv3d_backward(
 
   uint32_t kernel_vectors_size = params.size(0);
   assert(kernel_vectors_size == kernel_vectors.size(0));
-  point_data* Kvec = (point_data*)kernel_vectors.data_ptr<short>();
+  // kernel vectors are integer coordinate offsets, int16 (as callers build them) or int32,
+  // converted to the points' dtype; any other dtype would be silently truncated
+  CHECK_POINT_DTYPE(points);
+  CHECK_POINT_DTYPE(kernel_vectors);
+  at::Tensor kvec = kernel_vectors.to(points.scalar_type()).contiguous();
 
   uint32_t N = params.size(1);
   assert(N == inputs.size(1));
@@ -300,22 +313,23 @@ std::vector<at::Tensor> Conv3d_backward(
   int* inmapX = ImapX.data_ptr<int>();
   int* outmapX = OmapX.data_ptr<int>();
 
-  point_data*  d_Proot = (point_data*)points.data_ptr<short>();
   uchar*     dO = octree.data_ptr<uchar>();
   uint32_t*     dEx = reinterpret_cast<uint32_t*>(exsum.data_ptr<int>());
 
-  Conv3d_backward_cuda(
-    d_Proot, dO, dEx,
-    X, N, Grad_Inputs, Grad_Outputs, M, Params, grad_Params, Kvec, kernel_vectors_size, jump,
-    Plevel, Olevel, BatchSize, Pyramid,
-    d_Info,
-    d_PrefixSum,
-    d_temp_storage,
-    temp_storage_bytes,
-    inmap,
-    outmap,
-    inmapX,
-    outmapX);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "Conv3d_backward", [&] {
+    Conv3d_backward_cuda<point_t>(
+      reinterpret_cast<point_t*>(points.data_ptr()), dO, dEx,
+      X, N, Grad_Inputs, Grad_Outputs, M, Params, grad_Params, reinterpret_cast<point_t*>(kvec.data_ptr()), kernel_vectors_size, jump,
+      Plevel, Olevel, BatchSize, Pyramid,
+      d_Info,
+      d_PrefixSum,
+      d_temp_storage,
+      temp_storage_bytes,
+      inmap,
+      outmap,
+      inmapX,
+      outmapX);
+  });
 
   return {grad_inputs, grad_params};
 #else
@@ -346,7 +360,11 @@ std::tuple<at::Tensor, int> ConvTranspose3d_forward(
 
   uint32_t kernel_vectors_size = params.size(0);
   assert(kernel_vectors_size == kernel_vectors.size(0));
-  point_data* Kvec = (point_data*)kernel_vectors.data_ptr<short>();
+  // kernel vectors are integer coordinate offsets, int16 (as callers build them) or int32,
+  // converted to the points' dtype; any other dtype would be silently truncated
+  CHECK_POINT_DTYPE(points);
+  CHECK_POINT_DTYPE(kernel_vectors);
+  at::Tensor kvec = kernel_vectors.to(points.scalar_type()).contiguous();
 
   uint32_t N = params.size(1);
   assert(N == inputs.size(1));
@@ -396,22 +414,23 @@ std::tuple<at::Tensor, int> ConvTranspose3d_forward(
   int* inmapX = ImapX.data_ptr<int>();
   int* outmapX = OmapX.data_ptr<int>();
 
-  point_data*  d_Proot = (point_data*)points.data_ptr<short>();
   uchar*     dO = octree.data_ptr<uchar>();
   uint32_t*     dEx = reinterpret_cast<uint32_t*>(exsum.data_ptr<int>());
 
-  ConvTranspose3d_forward_cuda(
-    d_Proot, dO, dEx,
-    X, N, Y, M, Params, Kvec, kernel_vectors_size, jump,
-    Qlevel, Olevel, BatchSize, Pyramid,
-    d_Info,
-    d_PrefixSum,
-    d_temp_storage,
-    temp_storage_bytes,
-    inmap,
-    outmap,
-    inmapX,
-    outmapX);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "ConvTranspose3d_forward", [&] {
+    ConvTranspose3d_forward_cuda<point_t>(
+      reinterpret_cast<point_t*>(points.data_ptr()), dO, dEx,
+      X, N, Y, M, Params, reinterpret_cast<point_t*>(kvec.data_ptr()), kernel_vectors_size, jump,
+      Qlevel, Olevel, BatchSize, Pyramid,
+      d_Info,
+      d_PrefixSum,
+      d_temp_storage,
+      temp_storage_bytes,
+      inmap,
+      outmap,
+      inmapX,
+      outmapX);
+  });
 
   return {outputs, Plevel};
 #else
@@ -444,7 +463,11 @@ std::vector<at::Tensor>  ConvTranspose3d_backward(
 
   uint32_t kernel_vectors_size = params.size(0);
   assert(kernel_vectors_size == kernel_vectors.size(0));
-  point_data* Kvec = (point_data*)kernel_vectors.data_ptr<short>();
+  // kernel vectors are integer coordinate offsets, int16 (as callers build them) or int32,
+  // converted to the points' dtype; any other dtype would be silently truncated
+  CHECK_POINT_DTYPE(points);
+  CHECK_POINT_DTYPE(kernel_vectors);
+  at::Tensor kvec = kernel_vectors.to(points.scalar_type()).contiguous();
 
   uint32_t N = params.size(1);
   assert(N == inputs.size(1));
@@ -494,22 +517,23 @@ std::vector<at::Tensor>  ConvTranspose3d_backward(
   int* inmapX = ImapX.data_ptr<int>();
   int* outmapX = OmapX.data_ptr<int>();
 
-  point_data*  d_Proot = (point_data*)points.data_ptr<short>();
   uchar*     dO = octree.data_ptr<uchar>();
   uint32_t*     dEx = reinterpret_cast<uint32_t*>(exsum.data_ptr<int>());
 
-  ConvTranspose3d_backward_cuda(
-    d_Proot, dO, dEx,
-    X, N, Grad_Inputs, Grad_Outputs, M, Params, grad_Params, Kvec, kernel_vectors_size, jump,
-    Plevel, Olevel, BatchSize, Pyramid,
-    d_Info,
-    d_PrefixSum,
-    d_temp_storage,
-    temp_storage_bytes,
-    inmap,
-    outmap,
-    inmapX,
-    outmapX);
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "ConvTranspose3d_backward", [&] {
+    ConvTranspose3d_backward_cuda<point_t>(
+      reinterpret_cast<point_t*>(points.data_ptr()), dO, dEx,
+      X, N, Grad_Inputs, Grad_Outputs, M, Params, grad_Params, reinterpret_cast<point_t*>(kvec.data_ptr()), kernel_vectors_size, jump,
+      Plevel, Olevel, BatchSize, Pyramid,
+      d_Info,
+      d_PrefixSum,
+      d_temp_storage,
+      temp_storage_bytes,
+      inmap,
+      outmap,
+      inmapX,
+      outmapX);
+  });
 
   return {grad_inputs, grad_params};
 #else
