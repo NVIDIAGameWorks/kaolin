@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-21-22 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019,20-21-22,26 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -23,6 +23,7 @@ from PIL import Image
 from kaolin.io.materials import MaterialLoadError, MaterialFileError, MaterialNotFoundError, \
     process_materials_and_assignments
 from kaolin.io import utils
+from kaolin.ops.mesh import face_normals
 from kaolin.render.materials import PBRMaterial
 from kaolin.rep import SurfaceMesh
 
@@ -118,7 +119,9 @@ def import_mesh(path, with_materials=False, with_normals=False,
         (SurfaceMesh):
             an unbatched instance of :class:`kaolin.rep.SurfaceMesh`, where:
 
-            * **normals** and **face_normals_idx** will only be filled if `with_normals=True`
+            * **normals** and **face_normals_idx** will only be filled if `with_normals=True`.
+              For triangle meshes with valid normal references on some faces, faces without
+              references use normals computed from their vertices.
             * **materials** will be a list of materials (see `raw_materials` argument for available return types)
               sorted by their `material_name`; filled only if `with_materials=True`.
             * **material_assignments** will be a tensor
@@ -204,6 +207,8 @@ def import_mesh(path, with_materials=False, with_normals=False,
     normals = []
     # 3 values per face
     face_normals_idx = []
+    has_missing_normals = False
+    has_zero_normal_index = False
 
     # materials_dict contains:
     #   {material_name: {properties dict}}
@@ -242,8 +247,11 @@ def import_mesh(path, with_materials=False, with_normals=False,
                         face_uvs_idx.append([0] * len(data))
                 if with_normals:
                     if len(data[1]) > 2:
-                        face_normals_idx.append([int(d[2]) for d in data])
+                        normal_indices = [int(d[2]) for d in data]
+                        has_zero_normal_index |= 0 in normal_indices
+                        face_normals_idx.append(normal_indices)
                     else:
+                        has_missing_normals = True
                         face_normals_idx.append([0] * len(data))
             elif with_materials and data[0] == 'usemtl':
                 _maybe_complete_material_assignment()
@@ -313,6 +321,19 @@ def import_mesh(path, with_materials=False, with_normals=False,
     else:
         normals = None
         face_normals_idx = None
+
+    if (has_missing_normals and not has_zero_normal_index and len(normals)
+            and faces.ndim == 2 and faces.shape[1] == 3 and face_normals_idx.shape == faces.shape):
+        missing_faces = (face_normals_idx == -1).all(dim=1)
+        authored_indices = face_normals_idx[~missing_faces]
+        if (missing_faces.any() and authored_indices.numel()
+                and authored_indices.min() >= 0 and authored_indices.max() < len(normals)
+                and faces.min() >= 0 and faces.max() < len(vertices)):
+            face_vertices = vertices[faces[missing_faces]].unsqueeze(0)
+            generated_normals = face_normals(face_vertices, unit=True).squeeze(0)
+            generated_indices = torch.arange(len(normals), len(normals) + len(generated_normals))
+            face_normals_idx[missing_faces] = generated_indices[:, None]
+            normals = torch.cat((normals, generated_normals))
 
     return SurfaceMesh(vertices=vertices, faces=faces, uvs=uvs, face_uvs_idx=face_uvs_idx, materials=materials,
                        material_assignments=material_assignments, normals=normals, face_normals_idx=face_normals_idx,

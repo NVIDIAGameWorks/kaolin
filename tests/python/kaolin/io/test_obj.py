@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-22, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019,20-22,26, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@ import pytest
 
 import torch
 
-from kaolin.io import utils
+from kaolin.io import import_mesh, utils
 from kaolin.io import obj
 from kaolin.utils.testing import print_namedtuple_attributes, print_dict_attributes, \
     check_tensor_attribute_shapes, contained_torch_equal, check_allclose
@@ -391,6 +391,28 @@ class TestLoadObj:
             assert outputs.face_normals_idx is None
 
 
+
+
+@pytest.mark.parametrize('generic', [False, True])
+def test_import_mesh_with_missing_face_normals(tmp_path, generic):
+    path = tmp_path / 'partial_normals.obj'
+    path.write_text(
+        'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n'
+        'vn 1 0 0\n'
+        'f 1//1 2//1 3//1\n'
+        'f 1 4 2\n',
+        encoding='utf-8',
+    )
+    if generic:
+        mesh = import_mesh(str(path))
+    else:
+        mesh = obj.import_mesh(path, with_normals=True)
+
+    expected = torch.tensor([[[1., 0., 0.]] * 3, [[0., 1., 0.]] * 3])
+    torch.testing.assert_close(mesh.face_normals, expected)
+    torch.testing.assert_close(mesh.vertex_normals, torch.tensor([
+        [0.5, 0.5, 0.], [0.5, 0.5, 0.], [1., 0., 0.], [0., 1., 0.],
+    ]))
 
 
 class TestDiverseInputs:
