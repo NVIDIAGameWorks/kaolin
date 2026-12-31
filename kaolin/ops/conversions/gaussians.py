@@ -16,6 +16,7 @@
 import torch
 from kaolin import _C
 import kaolin.render.spc as spc_render
+from kaolin.ops.spc.points import point_dtype_for_level
 
 __all__ = [
     'gs_to_voxelgrid'
@@ -37,6 +38,8 @@ def gs_to_voxelgrid(xyz, scales, rots, opacities, level, iso=11.345, tol=1. / 8.
         opacities (torch.cuda.FloatTensor):
             3D Volumetric Gaussians opacities, of shape :math:`(\text{num_gaussians})`.
         level (int): level at which to process, resolution will be at :math:`2^level`.
+                     Up to 21; the voxel coordinates are ``torch.int16`` up to level 15
+                     and ``torch.int32`` beyond.
         iso (float):
             The isocontour value used to determine the surface of a Gaussian.
             Default: In the Gaussian Splat paper the 99th percentile value is advised (11.345).
@@ -50,7 +53,7 @@ def gs_to_voxelgrid(xyz, scales, rots, opacities, level, iso=11.345, tol=1. / 8.
         step (int): number of samples for opacity integration.
 
     Returns:
-        (torch.cuda.ShortTensor, torch.cuda.LongTensor, torch.cuda.BoolTensor, torch.cuda.FloatTensor):
+        (torch.cuda.ShortTensor or torch.cuda.IntTensor, torch.cuda.FloatTensor):
 
             - list the voxels coordinates, of shape :math:`(\text{num_voxels}, 3)`
             - the accumulated opacities, of shape :math:`(\text{num_voxels})`
@@ -65,8 +68,10 @@ def gs_to_voxelgrid(xyz, scales, rots, opacities, level, iso=11.345, tol=1. / 8.
         rots,
         iso,
         tol,
-        level
+        level,
+        point_dtype_for_level(level)
     )
+    # validates opacities even when no Gaussian reaches a voxel (then returns an empty tensor)
     opacity_integral_per_intersection = _C.ops.conversions.integrate_gs_cuda(
         point_per_intersection.contiguous(),
         gaus_id_per_intersection.contiguous(),
@@ -76,6 +81,8 @@ def gs_to_voxelgrid(xyz, scales, rots, opacities, level, iso=11.345, tol=1. / 8.
         level,
         step
     )
+    if point_per_intersection.shape[0] == 0:  # no Gaussian reaches a voxel
+        return point_per_intersection, opacity_integral_per_intersection
     sum_vox_opacities = 1. - spc_render.prod_reduce((1. - opacity_integral_per_intersection).unsqueeze(-1), pack_boundary).squeeze(-1)
     points = point_per_intersection[pack_boundary]
     return points, sum_vox_opacities

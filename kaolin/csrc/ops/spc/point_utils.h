@@ -17,7 +17,9 @@ namespace kaolin {
 
 at::Tensor points_to_morton_cuda(at::Tensor points);
 
-at::Tensor morton_to_points_cuda(at::Tensor morton_codes);
+// point_dtype: at::kShort (int16) or at::kInt (int32). Morton codes carry no level, so the
+// caller must pick a dtype wide enough for the codes' level (int16: 15, int32: 21).
+at::Tensor morton_to_points_cuda(at::Tensor morton_codes, at::ScalarType point_dtype = at::kShort);
 
 at::Tensor interpolate_trilinear_cuda(
     at::Tensor coords,

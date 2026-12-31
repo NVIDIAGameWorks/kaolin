@@ -61,6 +61,15 @@ at::Tensor build_mip2d(at::Tensor image, at::Tensor In, int mip_levels, float ma
 std::vector<at::Tensor> subdivide(at::Tensor Points, at::Tensor Insum)
 {
 #ifdef WITH_CUDA
+  CHECK_CUDA(Points);
+  CHECK_CONTIGUOUS(Points);
+  CHECK_POINT_DTYPE(Points);
+  TORCH_CHECK(Points.dim() == 2 && Points.size(1) == 3, "subdivide: Points must be of shape (N, 3)");
+  CHECK_CUDA(Insum);
+  CHECK_CONTIGUOUS(Insum);
+  CHECK_INT(Insum);
+  TORCH_CHECK(Insum.dim() == 1 && Insum.size(0) == Points.size(0),
+              "subdivide: Insum must hold one inclusive sum per point");
   return subdivide_cuda(Points, Insum);
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);
@@ -71,6 +80,15 @@ std::vector<at::Tensor> subdivide(at::Tensor Points, at::Tensor Insum)
 std::vector<at::Tensor> compactify(at::Tensor Points, at::Tensor Insum)
 {
 #ifdef WITH_CUDA
+  CHECK_CUDA(Points);
+  CHECK_CONTIGUOUS(Points);
+  CHECK_POINT_DTYPE(Points);
+  TORCH_CHECK(Points.dim() == 2 && Points.size(1) == 3, "compactify: Points must be of shape (N, 3)");
+  CHECK_CUDA(Insum);
+  CHECK_CONTIGUOUS(Insum);
+  CHECK_INT(Insum);
+  TORCH_CHECK(Insum.dim() == 1 && Insum.size(0) == Points.size(0),
+              "compactify: Insum must hold one inclusive sum per point");
   return compactify_cuda(Points, Insum);
 #else
   KAOLIN_NO_CUDA_ERROR(__func__);

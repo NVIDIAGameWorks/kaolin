@@ -26,6 +26,9 @@ from kaolin.rep import Spc
 from kaolin.ops import spc
 
 from kaolin.utils.testing import FLOAT_TYPES, with_seed, check_tensor
+from kaolin.ops.spc import (
+    quantize_points, unbatched_points_to_octree, scan_octrees, generate_points, conv3d,
+    conv_transpose3d)
 
 os.environ['NVIDIA_TF32_OVERRIDE'] = '0'
 
@@ -340,3 +343,57 @@ class TestConv3D:
             weight, kernel_vectors, jump=jump, bias=bias)
         assert torch.equal(output, expected_output)
         assert output_level == expected_output_level
+
+# ---------------------------------------------------------------------------------------
+# int32 (int3) point coordinates: identical to int16 where both fit, and correct for
+# octrees deeper than 15 levels (up to 21).
+# ---------------------------------------------------------------------------------------
+
+def _scan(octree):
+    return scan_octrees(octree, torch.tensor([len(octree)], dtype=torch.int32))
+
+
+@pytest.mark.parametrize('level', [1, 4, 9, 14])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+class TestInt16Int32Identity:
+    """The int32 path must reproduce the int16 path exactly where int16 can hold the level."""
+
+    @pytest.fixture(autouse=True)
+    def cloud(self):
+        g = torch.Generator(device='cpu').manual_seed(0)
+        d = torch.randn(8000, 3, generator=g)
+        d = d / d.norm(dim=1, keepdim=True) * 0.8
+        return d.clamp(-1, 1).cuda()
+
+    @pytest.fixture(autouse=True)
+    def spc16(self, cloud, level):
+        points = quantize_points(cloud, level, dtype=torch.int16)
+        octree = unbatched_points_to_octree(points, level)
+        _, pyramid, exsum = _scan(octree)
+        ph = generate_points(octree, pyramid, exsum, point_dtype=torch.int16)
+        return octree, pyramid, exsum, ph
+
+    def test_conv(self, spc16, level):
+        if not 3 <= level <= 9:
+            pytest.skip('conv tested at mid levels')
+        octree, pyramid, exsum, ph16 = spc16
+        kv16 = torch.tensor([[i, j, k] for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)],
+                            device='cuda', dtype=torch.short)
+        x = torch.randn(int(pyramid[0, 0, level]), 16, device='cuda')
+        w = torch.randn(27, 16, 16, device='cuda')
+        for jump in (0, 1):
+            y16, l16 = conv3d(octree, ph16, level, pyramid, exsum, x, w, kv16, jump=jump)
+            for ph, kv in ((ph16.int(), kv16), (ph16.int(), kv16.int())):
+                y32, l32 = conv3d(octree, ph, level, pyramid, exsum, x, w, kv, jump=jump)
+                assert l16 == l32 and torch.equal(y16, y32)
+        xt = torch.randn(int(pyramid[0, 0, level - 1]), 16, device='cuda')
+        y16, _ = conv_transpose3d(octree, ph16, level - 1, pyramid, exsum, xt, w, kv16, jump=1)
+        y32, _ = conv_transpose3d(octree, ph16.int(), level - 1, pyramid, exsum, xt, w,
+                                  kv16.int(), jump=1)
+        assert torch.equal(y16, y32)
+        # kernel vectors must be int16 or int32: other dtypes would be silently truncated
+        for bad in (kv16.float() + 0.5, kv16.long()):
+            with pytest.raises(RuntimeError, match='kernel_vectors'):
+                conv3d(octree, ph16, level, pyramid, exsum, x, w, bad, jump=0)
+            with pytest.raises(RuntimeError, match='kernel_vectors'):
+                conv_transpose3d(octree, ph16, level - 1, pyramid, exsum, xt, w, bad, jump=1)

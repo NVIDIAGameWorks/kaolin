@@ -39,10 +39,12 @@ std::tuple<int, at::Tensor, at::Tensor> scan_octrees_cuda(
 std::tuple<int, at::Tensor, at::Tensor> scan_octree_cuda(
     at::Tensor octree);
 
+// point_dtype: at::kShort (int16, up to level 15) or at::kInt (int32, up to level 21)
 at::Tensor generate_points_cuda(
   at::Tensor octrees,
   at::Tensor pyramids,
-  at::Tensor exsum);
+  at::Tensor exsum,
+  at::ScalarType point_dtype = at::kShort);
 
 std::tuple<at::Tensor, int> Conv3d_forward(
     at::Tensor octree,

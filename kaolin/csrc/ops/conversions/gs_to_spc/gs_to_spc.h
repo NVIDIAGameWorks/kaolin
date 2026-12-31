@@ -27,7 +27,8 @@ gs_to_spc_cuda(
   const at::Tensor& rotations,
   const float iso,
   const float tol,
-  const uint32_t level);
+  const uint32_t level,
+  const at::ScalarType point_dtype = at::kShort);  // int16 (to level 15) or int32 (21)
 
 at::Tensor integrate_gs_cuda(
   const at::Tensor& points,

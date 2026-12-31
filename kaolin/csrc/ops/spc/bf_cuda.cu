@@ -30,6 +30,7 @@
 
 #include "../../spc_math.h"
 #include "../../spc_utils.cuh"
+#include "../../utils.h"
 
 namespace kaolin {
 
@@ -126,9 +127,10 @@ void compactify_nodes_cuda(uint32_t num_nodes, uint32_t* d_insum, uint8_t* d_occ
 }
 
 
+template<typename point_t>
 __global__ void d_OracleB(
 	const uint32_t num, 
-	const point_data* points, 
+	const point_t* points, 
 	const float4x4 T,  
   const float sigma,
   const float* dimg,
@@ -144,7 +146,7 @@ __global__ void d_OracleB(
 
 	if (tidx < num)
 	{
-    point_data V = points[tidx];
+    point_t V = points[tidx];
 
     uint32_t result = 1;
     uint32_t result2 = 1;
@@ -236,8 +238,9 @@ __global__ void d_OracleB(
 }
   
 
+template<typename point_t>
 void oracleB_cuda(uint32_t num, 
-                  point_data* points, 
+                  point_t* points, 
                   float4x4 T, 
                   float sigma, 
                   float* Dmap, 
@@ -257,9 +260,10 @@ void oracleB_cuda(uint32_t num,
 }
 
 
+template<typename point_t>
 __global__ void d_OracleBFinal(
 	const uint32_t num, 
-	const point_data* __restrict__ points, 
+	const point_t* __restrict__ points, 
 	const float4x4 T,  
   const float one_over_sigma,
   const float* __restrict__ Dmap, 
@@ -274,7 +278,7 @@ __global__ void d_OracleBFinal(
 
 	if (tidx < num)
 	{
-    point_data V = points[tidx];
+    point_t V = points[tidx];
 
     float4 P[8];
     transform_corners(V, T, P);
@@ -322,9 +326,10 @@ __global__ void d_OracleBFinal(
 } 
 
   
+template<typename point_t>
 void oracleB_final_cuda(
   int32_t num, 
-  point_data* points, 
+  point_t* points, 
   float4x4 T, 
   float one_over_sigma,
   float* dmap, 
@@ -404,9 +409,10 @@ void process_final_voxels_cuda(uint32_t num_nodes, uint32_t* state, uint32_t* nv
 }
 
 
+template<typename point_t>
 __global__ void d_ColorsBFinal(
 	const uint32_t num, 
-	const point_data* points, 
+	const point_t* points, 
 	const float4x4 T,  
   const float one_over_sigma,
   const float3* image, 
@@ -422,7 +428,7 @@ __global__ void d_ColorsBFinal(
 
 	if (tidx < num)
 	{
-    point_data V = points[tidx];
+    point_t V = points[tidx];
 
     float4 Q = make_float4((float)V.x, (float)V.y, (float)V.z, 1.0f) * T;
     float3 q = make_float3(Q.x / Q.z, Q.y / Q.z, Q.z);
@@ -495,9 +501,10 @@ __global__ void d_ColorsBFinal(
 }
 
 
+template<typename point_t>
 void colorsB_final_cuda(
   const int32_t num, 
-  const point_data* points, 
+  const point_t* points, 
   const float4x4 T, 
   const float one_over_sigma,
   const float3* image, 
@@ -529,9 +536,10 @@ void colorsB_final_cuda(
 }
 
 
+template<typename point_t>
 __global__ void d_MergeEmpty(
   const uint32_t num, 
-  const point_data* d_points, 
+  const point_t* d_points, 
   const uint32_t  level,
   const uint8_t* d_octree0, 
   const uint8_t* d_octree1, 
@@ -547,7 +555,7 @@ __global__ void d_MergeEmpty(
   if (tidx < num)
   {
 
-    point_data V = d_points[tidx];
+    point_t V = d_points[tidx];
 
     int32_t id0 = identify(V, level, d_exsum0, d_octree0, d_empty0);
     int32_t id1 = identify(V, level, d_exsum1, d_octree1, d_empty1);
@@ -571,9 +579,10 @@ __global__ void d_MergeEmpty(
 }
 
 
+template<typename point_t>
 void merge_empty_cuda(
   uint32_t num, 
-  point_data* d_points, 
+  point_t* d_points, 
   uint32_t level, 
   uint8_t* d_octree0, 
   uint8_t* d_octree1, 
@@ -592,9 +601,10 @@ void merge_empty_cuda(
 }
 
 
+template<typename point_t>
 __global__ void d_BQMerge(
   const uint32_t num, 
-  const point_data* d_points, 
+  const point_t* d_points, 
   const uint32_t  level,
   const uchar* d_octree0, 
   const uint8_t* d_octree1, 
@@ -619,7 +629,7 @@ __global__ void d_BQMerge(
 
   if (tidx < num)
   {
-    point_data V = d_points[tidx];
+    point_t V = d_points[tidx];
 
     int32_t id0 = identify(V, level, d_exsum0, d_octree0, d_empty0);
     int32_t id1 = identify(V, level, d_exsum1, d_octree1, d_empty1);
@@ -682,28 +692,31 @@ std::vector<at::Tensor>  bq_merge_cuda(
   auto pyramid1_a = pyramid1.accessor<int32_t, 3>();
   uint32_t offset1 = pyramid1_a[0][1][level];
  
-  if (num > 0)
-    d_BQMerge << <(num + 1023) / 1024, 1024 >> > (
-      num, 
-      reinterpret_cast<point_data*>(points.data_ptr<short>()), 
-      level, 
-      octree0.data_ptr<uchar>(), 
-      octree1.data_ptr<uchar>(), 
-      empty0.data_ptr<uchar>(), 
-      empty1.data_ptr<uchar>(), 
-      offset0, offset1, 
-      probs0.data_ptr<float>(), 
-      probs1.data_ptr<float>(), 
-      reinterpret_cast<uchar4*>(colors0.data_ptr<uchar>()), 
-      reinterpret_cast<uchar4*>(colors1.data_ptr<uchar>()), 
-      reinterpret_cast<float3*>(normals0.data_ptr<float>()),
-      reinterpret_cast<float3*>(normals1.data_ptr<float>()), 
-      exsum0.data_ptr<int32_t>(), 
-      exsum1.data_ptr<int32_t>(), 
-      reinterpret_cast<uint32_t*>(occupancy.data_ptr<int32_t>()), 
-      reinterpret_cast<uint32_t*>(empty_state.data_ptr<int32_t>()), 
-      out_probs.data_ptr<float>(), 
-      reinterpret_cast<uchar4*>(out_colors.data_ptr<uchar>()));
+  if (num > 0) {
+    KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "bq_merge_cuda", [&] {
+      d_BQMerge << <(num + 1023) / 1024, 1024 >> > (
+        num, 
+        reinterpret_cast<point_t*>(points.data_ptr()), 
+        level, 
+        octree0.data_ptr<uchar>(), 
+        octree1.data_ptr<uchar>(), 
+        empty0.data_ptr<uchar>(), 
+        empty1.data_ptr<uchar>(), 
+        offset0, offset1, 
+        probs0.data_ptr<float>(), 
+        probs1.data_ptr<float>(), 
+        reinterpret_cast<uchar4*>(colors0.data_ptr<uchar>()), 
+        reinterpret_cast<uchar4*>(colors1.data_ptr<uchar>()), 
+        reinterpret_cast<float3*>(normals0.data_ptr<float>()),
+        reinterpret_cast<float3*>(normals1.data_ptr<float>()), 
+        exsum0.data_ptr<int32_t>(), 
+        exsum1.data_ptr<int32_t>(), 
+        reinterpret_cast<uint32_t*>(occupancy.data_ptr<int32_t>()), 
+        reinterpret_cast<uint32_t*>(empty_state.data_ptr<int32_t>()), 
+        out_probs.data_ptr<float>(), 
+        reinterpret_cast<uchar4*>(out_colors.data_ptr<uchar>()));
+    });
+  }
 
   AT_CUDA_CHECK(cudaGetLastError());
 
@@ -736,9 +749,10 @@ void touch_extract_cuda(uint32_t num, uint32_t* state, uint32_t* nvsum, uint32_t
 }
 
 
+template<typename point_t>
 __global__ void d_BQExtract(
   uint32_t num, 
-  point_data* d_points, 
+  point_t* d_points, 
   uint32_t level, 
   uint8_t* d_octree, 
   uint8_t* d_empty, 
@@ -752,14 +766,14 @@ __global__ void d_BQExtract(
 
   if (tidx < num)
   {
-    point_data V = d_points[tidx];
+    point_t V = d_points[tidx];
 
     float pmin = 1;
     float pmax = -1;
 
     for (uint32_t i = 0; i < 8; i++)
     {
-      point_data P = make_point_data(V.x + (i >> 2), V.y + ((i >> 1) & 0x1), V.z + (i & 0x1));
+      point_t P = make_point_data<point_t>(V.x + (i >> 2), V.y + ((i >> 1) & 0x1), V.z + (i & 0x1));
 
       int32_t id = identify(P, level, d_exsum, d_octree, d_empty);
 
@@ -795,9 +809,10 @@ __global__ void d_BQExtract(
 }
 
 
+template<typename point_t>
 void bq_extract_cuda(
   uint32_t num, 
-  point_data* d_points, 
+  point_t* d_points, 
   uint32_t level, 
   uint8_t* d_octree, 
   uint8_t* d_empty, 
@@ -872,5 +887,21 @@ void bq_touch_cuda(
   AT_CUDA_CHECK(cudaGetLastError());
 }
 
-}  // namespace kaolin
+// bf.cpp passes raw point pointers, so instantiate the launchers for both point types
+#define KAOLIN_BF_INSTANTIATE(point_t) \
+  template void oracleB_cuda<point_t>(uint32_t, point_t*, float4x4, float, float*, int32_t, \
+      int32_t, int32_t, float2*, int32_t, uint32_t*, uint32_t*); \
+  template void oracleB_final_cuda<point_t>(int32_t, point_t*, float4x4, float, float*, int32_t, \
+      int32_t, uint32_t*, uint32_t*, float*, cudaTextureObject_t); \
+  template void colorsB_final_cuda<point_t>(const int32_t, const point_t*, const float4x4, \
+      const float, const float3*, const float*, const int32_t, const int32_t, const float*, \
+      uchar4*, float3*, cudaTextureObject_t); \
+  template void merge_empty_cuda<point_t>(uint32_t, point_t*, uint32_t, uint8_t*, uint8_t*, \
+      uint8_t*, uint8_t*, int32_t*, int32_t*, uint32_t*, uint32_t*); \
+  template void bq_extract_cuda<point_t>(uint32_t, point_t*, uint32_t, uint8_t*, uint8_t*, \
+      float*, int32_t*, uint32_t, uint32_t*, uint32_t*);
 
+KAOLIN_BF_INSTANTIATE(short3)
+KAOLIN_BF_INSTANTIATE(int3)
+
+}  // namespace kaolin

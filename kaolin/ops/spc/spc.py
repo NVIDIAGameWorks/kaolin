@@ -20,7 +20,9 @@ __all__ = [
     'generate_points',
     'to_dense',
     'unbatched_query',
+    'unbatched_query_adaptive',
     'unbatched_make_dual',
+    'unbatched_make_dual_octree',
     'unbatched_make_trinkets',
     'unbatched_get_level_points'
 ]
@@ -35,12 +37,12 @@ from kaolin import _C
 import math
 from .uint8 import bits_to_uint8
 from kaolin.rep import Spc
-from .points import points_to_morton, points_to_corners
+from .points import points_to_morton, points_to_corners, _resolve_point_dtype, _check_point_dtype
 from .exsum_compat import (ensure_current_exsum, current_to_legacy,
-                            octree_byte_lengths_from_pyramid)
+                           octree_byte_lengths_from_pyramid)
 
 
-def scan_octrees(octrees, lengths, legacy_exsum=False):
+def scan_octrees(octrees, lengths=None, legacy_exsum=False):
     r"""Scan batch of octrees tensor.
 
     Scanning refers to processing the octrees to extract auxiliary information.
@@ -52,8 +54,10 @@ def scan_octrees(octrees, lengths, legacy_exsum=False):
     Args:
         octrees (torch.ByteTensor):
             Batched :ref:`packed<packed>` collection of octrees of shape :math:`(\text{num_node})`.
-        lengths (torch.IntTensor):
+        lengths (torch.IntTensor, optional):
             The number of byte per octree. of shape :math:`(\text{batch_size})`.
+            Default: ``torch.tensor([len(octrees)], dtype=torch.int32)`` (treats the
+            input as a single octree).
         legacy_exsum (bool):
             If ``True``, return ``exsum`` in the deprecated legacy layout of size
             :math:`(\text{octree_num_bytes} + \text{batch_size})` (each octree's block
@@ -63,7 +67,8 @@ def scan_octrees(octrees, lengths, legacy_exsum=False):
     Returns:
         (int, torch.IntTensor, torch.IntTensor):
 
-            - max_level, an int containing the depth of the octrees.
+            - max_level, an int containing the depth of the octrees. All octrees in a
+              batch must have the same depth.
             - :ref:`pyramids<spc_pyramids>`, a tensor containing structural information about
               the batch of structured point cloud hierarchies,
               of shape :math:`(\text{batch_size}, 2, \text{max_level + 1})`.
@@ -74,6 +79,8 @@ def scan_octrees(octrees, lengths, legacy_exsum=False):
               :math:`(\text{octree_num_bytes} + \text{batch_size})` when ``legacy_exsum=True``).
               See :ref:`the documentation <spc_exsum>` for more details.
     """
+    if lengths is None:
+        lengths = torch.tensor([len(octrees)], dtype=torch.int32)
     max_level, pyramids, exsum = _C.ops.spc.scan_octrees_cuda(
         octrees.contiguous(), lengths.contiguous())
     if legacy_exsum:
@@ -84,7 +91,7 @@ def scan_octrees(octrees, lengths, legacy_exsum=False):
         exsum = current_to_legacy(exsum, lengths)
     return max_level, pyramids, exsum
 
-def generate_points(octrees, pyramids, exsum):
+def generate_points(octrees, pyramids, exsum, point_dtype=None):
     r"""Generate the point data for a structured point cloud.
     Decode batched octree into batch of structured point hierarchies,
     and batch of book keeping pyramids.
@@ -100,18 +107,24 @@ def generate_points(octrees, pyramids, exsum):
             counts of individual octrees of shape :math:`(\text{num_bytes})`.
             The deprecated legacy layout of shape
             :math:`(\text{num_bytes} + \text{batch_size})` is also accepted (with a warning).
+        point_dtype (torch.dtype, optional):
+            The dtype of the points, ``torch.int16`` (up to level 15) or ``torch.int32``
+            (up to level 21). Default: ``torch.int16`` if it can hold ``max_level``, else
+            ``torch.int32`` (see :func:`point_dtype_for_level`).
 
     Returns:
-        (torch.ShortTensor):
+        (torch.ShortTensor or torch.IntTensor):
             A tensor containing batched point hierachies derived from a batch of octrees,
             of shape :math:`(\text{num_points_at_all_levels}, 3)`.
             See :ref:`the documentation<spc_points>` for more details
     """
     exsum = ensure_current_exsum(
         exsum, octree_byte_lengths_from_pyramid(pyramids), "generate_points")
+    point_dtype = _resolve_point_dtype(point_dtype, pyramids.shape[2] - 2, "generate_points")
     return _C.ops.spc.generate_points_cuda(octrees.contiguous(),
                                            pyramids.contiguous(),
-                                           exsum.contiguous())
+                                           exsum.contiguous(),
+                                           point_dtype)
 
 class ToDenseFunction(Function):
     @staticmethod
@@ -152,7 +165,7 @@ def to_dense(point_hierarchies, pyramids, input, level=-1, **kwargs):
     correspondense in :math:`X` are set to zero.
 
     Args:
-        point_hierarchies (torch.ShortTensor):
+        point_hierarchies (torch.ShortTensor or torch.IntTensor):
             :ref:`Packed <packed>` collection of point hierarchies,
             of shape :math:`(\text{num_points})`.
             See :ref:`point_hierarchies <spc_points>` for a detailed description.
@@ -320,11 +333,61 @@ def unbatched_query(octree, exsum, query_coords, level, with_parents=False):
         return _C.ops.spc.query_cuda(octree.contiguous(), exsum.contiguous(),
                                      input_coords.contiguous(), level).long()
 
+def unbatched_query_adaptive(octree, exsum, query, query_levels):
+    r"""Query point indices from the octree, each query at its own level.
+
+    This is the adaptive variant of :func:`unbatched_query`: instead of querying every
+    coordinate at one shared ``level``, each query is resolved at its own level given by
+    ``query_levels``. Useful for adaptive (non-uniform depth) octrees where the nodes of
+    interest live at different levels. For each query, the index of the corresponding node
+    in the :ref:`point hierarchy<spc_points>` is returned, or ``-1`` if no such node exists.
+
+    Unlike :func:`unbatched_query`, queries are given in **integer** octree coordinates
+    (not normalized floats): either integer points in :math:`[0, 2^\text{level})`, or as
+    packed :ref:`morton codes<spc_points>`. The two forms are distinguished by dtype.
+
+    Args:
+        octree (torch.ByteTensor): The octree, of shape :math:`(\text{num_bytes})`.
+        exsum (torch.IntTensor): The inclusive sum of the octree bytes,
+                                 of shape :math:`(\text{num_bytes})`. The deprecated
+                                 legacy layout of shape :math:`(\text{num_bytes} + 1)`
+                                 is also accepted (with a warning).
+                                 See :ref:`spc_exsum` for more details.
+        query (torch.ShortTensor, torch.IntTensor or torch.LongTensor):
+            Either integer coordinates of shape :math:`(\text{num_query}, 3)`
+            (``torch.short`` or ``torch.int``), or packed morton codes of shape
+            :math:`(\text{num_query})` (``torch.long``).
+        query_levels (torch.ByteTensor): The level at which to resolve each query,
+                                         of shape :math:`(\text{num_query})`.
+                                         Queries above level 21 return ``-1``.
+
+    Returns:
+        pidx (torch.LongTensor):
+            The indices into the point hierarchy of shape :math:`(\text{num_query})`.
+            Entries are ``-1`` where the queried node does not exist.
+
+    Examples:
+        >>> import kaolin
+        >>> points = torch.tensor([[3, 2, 0], [3, 1, 1], [3, 3, 3]], device='cuda', dtype=torch.short)
+        >>> octree = kaolin.ops.spc.unbatched_points_to_octree(points, 2)
+        >>> length = torch.tensor([len(octree)], dtype=torch.int32)
+        >>> _, _, exsum = kaolin.ops.spc.scan_octrees(octree, length)
+        >>> query_points = torch.tensor([[3, 2, 0], [1, 1, 0], [0, 0, 0]], device='cuda', dtype=torch.short)
+        >>> query_levels = torch.tensor([2, 1, 2], device='cuda', dtype=torch.uint8)
+        >>> kaolin.ops.spc.unbatched_query_adaptive(octree, exsum, query_points, query_levels)
+        tensor([ 5,  2, -1], device='cuda:0')
+    """
+    exsum = ensure_current_exsum(
+        exsum, torch.tensor([octree.shape[0]], dtype=torch.long), "unbatched_query_adaptive")
+    return _C.ops.spc.query_adaptive_cuda(
+        octree.contiguous(), exsum.contiguous(),
+        query.contiguous(), query_levels.contiguous()).long()
+
 def unbatched_get_level_points(point_hierarchy, pyramid, level):
     r"""Returns the point set for the given level from the point hierarchy.
 
     Args:
-        point_hierarchy (torch.ShortTensor): 
+        point_hierarchy (torch.ShortTensor or torch.IntTensor):
             The point hierarchy of shape :math:`(\text{num_points}, 3)`.
             See :ref:`point_hierarchies <spc_points>` for a detailed description.
 
@@ -335,22 +398,75 @@ def unbatched_get_level_points(point_hierarchy, pyramid, level):
         level (int): The level of the point hierarchy to retrieve.
 
     Returns:
-        (torch.ShortTensor): The pointset of shape :math:`(\text{num_points_on_level}, 3)`.
+        (torch.ShortTensor or torch.IntTensor):
+            The pointset of shape :math:`(\text{num_points_on_level}, 3)`.
     """
     return point_hierarchy[pyramid[1, level]:pyramid[1, level + 1]]
 
 
+def unbatched_make_dual_octree(octree, pyramid, exsum):
+    r"""Creates the dual octree of the given octree, computed on the GPU.
+
+    Each node of the primary octree can be thought of as a voxel with 8 corners. The dual
+    octree is a new **octree** whose nodes correspond to those corners: a dual node at a
+    given level is occupied if any of the primary voxels incident to that corner is
+    occupied. The result is returned as a packed octree bytestream, in the same format as
+    the input ``octree`` (one occupancy byte per node, breadth-first by level).
+
+    .. note::
+        This is distinct from :func:`unbatched_make_dual`, which returns a per-level
+        *set of dual points* ``(point_hierarchy_dual, pyramid_dual)`` (used with
+        :func:`unbatched_make_trinkets` for trilinear interpolation). This function
+        instead returns a real, one-level-deeper **octree**.
+
+    .. note::
+        The returned dual octree has one more level than the input: a primary octree of
+        level :math:`l` produces a dual octree of level :math:`l + 1`, because the corners
+        of the level-:math:`l` voxels form a grid one subdivision finer than the voxels.
+        The input can therefore be at most level 20.
+
+    Args:
+        octree (torch.ByteTensor): The octree, of shape :math:`(\text{num_bytes})`.
+        pyramid (torch.IntTensor): The (CPU) pyramid of shape :math:`(2, \text{max_level}+2)`.
+        exsum (torch.IntTensor): The inclusive sum of the octree bytes,
+                                 of shape :math:`(\text{num_bytes})`. The deprecated
+                                 legacy layout of shape :math:`(\text{num_bytes} + 1)`
+                                 is also accepted (with a warning).
+                                 See :ref:`spc_exsum` for more details.
+
+    Returns:
+        (torch.ByteTensor):
+            The dual octree, of shape :math:`(\text{num_dual_bytes})`.
+
+    Examples:
+        >>> import torch
+        >>> import kaolin
+        >>> points = torch.tensor([[0, 0, 0], [0, 0, 1], [0, 1, 0]], device='cuda', dtype=torch.int16)
+        >>> octree = kaolin.ops.spc.unbatched_points_to_octree(points, 1)
+        >>> length = torch.tensor([len(octree)], dtype=torch.int32)
+        >>> _, pyramid, exsum = kaolin.ops.spc.scan_octrees(octree, length)
+        >>> dual_octree = kaolin.ops.spc.unbatched_make_dual_octree(octree, pyramid[0], exsum)
+    """
+    exsum = ensure_current_exsum(
+        exsum, torch.tensor([octree.shape[0]], dtype=torch.long), "unbatched_make_dual_octree")
+    return _C.ops.spc.make_dual_octree_cuda(
+        octree.contiguous(), pyramid.contiguous(), exsum.contiguous())
+
 def unbatched_make_dual(point_hierarchy, pyramid):
     r"""Creates the dual of the octree given the point hierarchy and pyramid.
 
-    Each node of the primary octree (represented as the :ref:`point_hierarchies <spc_points>`) 
+    Each node of the primary octree (represented as the :ref:`point_hierarchies <spc_points>`)
     can be thought of as voxels with 8 corners. The dual of the octree represents the corners
-    of the primary octree nodes as another tree of nodes with a hierarchy of points and a pyramid. 
+    of the primary octree nodes as another tree of nodes with a hierarchy of points and a pyramid.
     The mapping from the primary octree nodes to the nodes in the dual tree can be obtained through
     trinkets which can be created from ``make_trinkets``.
 
+    .. note::
+        This returns a per-level *set of dual points*. For a real, one-level-deeper dual
+        **octree** bytestream, see :func:`unbatched_make_dual_octree`.
+
     Args:
-        point_hierarchy (torch.ShortTensor): 
+        point_hierarchy (torch.ShortTensor or torch.IntTensor):
             The point hierarchy of shape :math:`(\text{num_points}, 3)`.
             See :ref:`point_hierarchies <spc_points>` for a detailed description.
 
@@ -359,9 +475,12 @@ def unbatched_make_dual(point_hierarchy, pyramid):
             See :ref:`pyramids <spc_pyramids>` for a detailed description.
 
     Returns:
-        (torch.ShortTensor, torch.IntTensor):
+        (torch.ShortTensor or torch.IntTensor, torch.IntTensor):
 
-            - The point hierarchy of the dual octree of shape :math:`(\text{num_dual_points}, 3)`.
+            - The point hierarchy of the dual octree of shape :math:`(\text{num_dual_points}, 3)`,
+              of the same dtype as ``point_hierarchy``, which must hold level
+              :math:`\text{max_level} + 1` (``torch.int16``: :math:`\text{max_level} \leq 14`;
+              ``torch.int32``: :math:`\leq 20`).
             - The dual pyramid of shape :math:`(2, \text{max_level}+2)`
 
     Examples:
@@ -400,6 +519,9 @@ def unbatched_make_dual(point_hierarchy, pyramid):
                 [1, 2, 0],
                 [1, 2, 1]], device='cuda:0', dtype=torch.int16)
    """
+    # the corners of level-L points are level L+1 points
+    _check_point_dtype(point_hierarchy.dtype, pyramid.shape[1] - 2, "unbatched_make_dual",
+                       dual=True)
     pyramid_dual = torch.zeros_like(pyramid)
     point_hierarchy_dual = []
     for i in range(pyramid.shape[1] - 1):
@@ -426,10 +548,11 @@ def unbatched_make_trinkets(point_hierarchy, pyramid, point_hierarchy_dual, pyra
     octree.
 
     Args:
-        point_hierarchy (torch.ShortTensor): The point hierarchy of shape :math:`(\text{num_points}, 3)`.
+        point_hierarchy (torch.ShortTensor or torch.IntTensor):
+            The point hierarchy of shape :math:`(\text{num_points}, 3)`.
         pyramid (torch.IntTensor): The pyramid of shape :math:`(2, \text{max_level}+2)`
-        point_hierarchy_dual (torch.ShortTensor): The point hierarchy of the dual octree of shape
-                                                  :math:`(\text{num_dual_points}, 3)`.
+        point_hierarchy_dual (torch.ShortTensor or torch.IntTensor):
+            The point hierarchy of the dual octree of shape :math:`(\text{num_dual_points}, 3)`.
         pyramid_dual (torch.IntTensor): The dual pyramid of shape :math:`(2, \text{max_level}+2)`
 
     Returns:
@@ -464,7 +587,7 @@ def unbatched_make_trinkets(point_hierarchy, pyramid, point_hierarchy_dual, pyra
             parents.append(torch.tensor([-1], device='cuda', dtype=torch.int).to(device))
         else:
             # Dividing by 2 will yield the morton code of the parent
-            pc = torch.floor(points / 2.0).short()
+            pc = torch.div(points, 2, rounding_mode='floor')
             # Morton of the parents (point_hierarchy_index -> parent_morton)
             mt_pc_parent = points_to_morton(pc)
             # Morton of the children (point_hierarchy_index -> self_morton)

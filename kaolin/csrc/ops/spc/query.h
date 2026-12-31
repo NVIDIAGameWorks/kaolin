@@ -43,6 +43,12 @@ at::Tensor query_cuda_empty(
     at::Tensor query_coords,
     uint32_t target_level);
 
+at::Tensor query_adaptive_cuda(
+    at::Tensor octree,
+    at::Tensor prefix_sum,
+    at::Tensor query,
+    at::Tensor query_levels);
+
 }
 
 

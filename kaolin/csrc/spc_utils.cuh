@@ -17,6 +17,8 @@
 #define KAOLIN_SPC_UTILS_CUH_
 
 #include <cub/device/device_scan.cuh>
+// CUB calls are checked with AT_CUDA_CHECK, which raises; CubDebugExit calls exit(1) without a message
+#include <ATen/cuda/Exceptions.h>
 #include <ATen/cuda/CUDAContext.h>
 #include "spc_math.h"
 
@@ -26,11 +28,15 @@ namespace kaolin {
 /// Device Code
 /////////////////////////////////////////////
 
+// The point_t overloads accept SPC point types only (see SpcPoint in spc_math.h); the
+// default template argument keeps a morton_code from deducing into them.
+template<typename point_t, typename = typename SpcPoint<point_t>::scalar>
 static inline __device__ int32_t identify(
-    const point_data k,
+    const point_t k,
     const uint32_t       level,
     const int32_t*      prefix_sum,
-    const uchar*     octree)
+    const uchar*     octree,
+    const int32_t    max_ord = 0x7fffffff)
 {
     int maxval = (0x1 << level) - 1; // seems you could do this better using Morton codes
     // Check if in bounds
@@ -40,6 +46,10 @@ static inline __device__ int32_t identify(
     int ord = 0;
     for (uint l = 0; l < level; l++)
     {
+        // Guard for querying at a level deeper than the octree exists along this path
+        // (e.g. an adaptive query of an old octree with newly subdivided points): the
+        // descent would read octree[ord]/prefix_sum[ord-1] out of bounds. Treat as absent.
+        if (ord >= max_ord) { return -1; }
         uint depth = level - l - 1;
         uint mask = (0x1 << depth);
         uint child_idx = ((mask & k.x) << 2 | (mask & k.y) << 1 | (mask & k.z)) >> depth;
@@ -61,8 +71,9 @@ static inline __device__ int32_t identify(
     return ord; // only if called with Level=0
 }
 
+template<typename point_t>
 static inline __device__ void identify_multiscale(
-    const point_data k,
+    const point_t k,
     const uint32_t       level,
     const int32_t*      prefix_sum,
     const uchar*     octree,
@@ -104,8 +115,9 @@ static inline __device__ void identify_multiscale(
 
 
 // version of 'identify' that understands empty space
+template<typename point_t, typename = typename SpcPoint<point_t>::scalar>
 static inline __device__ int32_t identify(
-  const point_data 	k,
+  const point_t 	k,
   const uint32_t    Level,
   const int32_t*    Exsum,
   const uchar* 	    Oroot,
@@ -152,13 +164,55 @@ static inline __device__ int32_t identify(
 }
 //
 
+// version of 'identify' that takes a morton_code instead of a point. The child
+// at each level is selected by the 3-bit field of the morton code at that depth.
+// Uses the inclusive-sum convention (prefix_sum sized num_bytes, no leading 0),
+// matching the point identify above.
+static inline __device__ int32_t identify(
+    const morton_code k,
+    const uint32_t       level,
+    const int32_t*      prefix_sum,
+    const uchar*     octree,
+    const int32_t    max_ord = 0x7fffffff)
+{
+    // A code with bits above 3*level is outside [0, 2^level)^3, like an out-of-range
+    // point in the point identify above. Level 21 uses 63 bits, so the shift is defined.
+    if (level > KAOLIN_SPC_MAX_LEVELS_INT32 || (k >> (3 * level)) != 0) { return -1; }
+    int ord = 0;
+    for (uint32_t l = 0; l < level; l++)
+    {
+        // See the point identify above: bound the descent so an over-deep query
+        // returns -1 instead of reading past the octree.
+        if (ord >= max_ord) { return -1; }
+        uint32_t depth = level - l - 1;
+        uint64_t mask = (0x7ULL << (3 * depth));
+        uint32_t child_idx = (uint32_t)((mask & k) >> (3 * depth));
+        uchar bits = octree[ord];
+        // if bit set, keep going
+        if (bits & (0x1 << child_idx))
+        {
+            // count set bits up to child - inclusive sum
+            uint32_t cnt = __popc(bits & ((0x2 << child_idx) - 1));
+            ord = ((ord == 0) ? 0 : prefix_sum[ord - 1]) + cnt;
+            if (depth == 0) {
+                return ord;
+            }
+        }
+        else {
+            return -1;
+        }
+    }
+    return ord; // only if called with Level=0
+}
+
 
 /////////////////////////////////////////////
 /// Kernels
 /////////////////////////////////////////////
 
+template<typename point_t>
 static __global__ void points_to_morton_cuda_kernel(
-    const point_data* points,   
+    const point_t* points,
     morton_code* morton_codes,
     const int64_t num_points
 ){
@@ -171,9 +225,10 @@ static __global__ void points_to_morton_cuda_kernel(
     }
 }
 
+template<typename point_t>
 static __global__ void morton_to_points_cuda_kernel(
     const morton_code* morton_codes,
-    point_data* points,   
+    point_t* points,
     const int64_t num_points
 ){
     int64_t idx = blockIdx.x*blockDim.x + threadIdx.x;
@@ -181,7 +236,7 @@ static __global__ void morton_to_points_cuda_kernel(
     if (idx > num_points) return;
 
     for (int64_t i=idx; i<num_points; i+=stride) {
-        points[i] = to_point(morton_codes[i]);
+        points[i] = to_point<point_t>(morton_codes[i]);
     }
 }
 

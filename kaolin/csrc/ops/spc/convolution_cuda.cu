@@ -59,8 +59,9 @@ uint64_t GetStorageBytesX(void* d_temp_storage, uint* d_Info,
   return temp_storage_bytes;
 }
 
+template<typename point_t>
 __device__ int Identify(
-    const point_data   k,
+    const point_t   k,
     const uint       Level,
     uint*         PrefixSum,
     uchar*         Oroot,
@@ -92,13 +93,14 @@ __device__ int Identify(
   return ord; // only if called with Level=0
 }
 
+template<typename point_t>
 __global__ void GenerateKernelMap(
     const uint num,
-    const point_data* Pdata,
+    const point_t* Pdata,
     int*  Inmap,
     int*  Outmap,
     uint*  Info,
-    const uint K, const point_data* Kvec,
+    const uint K, const point_t* Kvec,
     const int scale,
     uchar* Oroot, uint* PrefixSum,
     uint level, uint offset) {
@@ -106,7 +108,7 @@ __global__ void GenerateKernelMap(
 
   if (o_idx < num)
   {
-    point_data V = mul_point_data(scale, Pdata[o_idx]);
+    point_t V = mul_point_data(scale, Pdata[o_idx]);
     Outmap[o_idx] = o_idx;
 
     for (int k = 0; k < K; k++)
@@ -119,24 +121,25 @@ __global__ void GenerateKernelMap(
 }
 
 
+template<typename point_t>
 __global__ void GenerateKernelMapTrans(
     const uint num,
-    const point_data* Pdata,
+    const point_t* Pdata,
     int*  Inmap,
     int*  Outmap,
     uint*  Info,
-    const uint K, const point_data* Kvec,
+    const uint K, const point_t* Kvec,
     const int scale,
     uchar* Oroot, uint* PrefixSum,
     uint level, uint offset) {
   int o_idx = blockDim.x * blockIdx.x + threadIdx.x;
 
   if (o_idx < num) {
-    point_data V = Pdata[o_idx];
+    point_t V = Pdata[o_idx];
     Outmap[o_idx] = o_idx;
 
     for (int k = 0; k < K; k++) {
-      point_data U = sub_point_data(V, Kvec[k]);
+      point_t U = sub_point_data(V, Kvec[k]);
 
       if (U.x%scale == 0 && U.y%scale == 0 && U.z%scale == 0) {
         int i_idx = Identify(div_point_data(U, scale), level, PrefixSum, Oroot, offset);
@@ -219,14 +222,15 @@ void ProcessKernelMaps(
   AT_CUDA_CHECK(cudaGetLastError());
 }
 
+template<typename point_t>
 void Conv3d_forward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint*     dP,
     float*     Input, int N,
     float*     Output, int M,
     float*     Params,
-    point_data* Kvec, uint Ksize,
+    point_t* Kvec, uint Ksize,
     int     Jump,
     int     Qlevel,
     int     Olevel,
@@ -305,15 +309,16 @@ void Conv3d_forward_cuda(
   AT_CUDA_CHECK(cudaGetLastError());
 }
 
+template<typename point_t>
 void Conv3d_backward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint*     dP,
     float*     Input, int N,
     float*     Grad_Inputs,
     float*     Grad_Outputs, int M,
     float*     Params, float* Grad_Params,
-    point_data* Kvec, uint Ksize,
+    point_t* Kvec, uint Ksize,
     int     Jump,
     int     Plevel,
     int     Olevel,
@@ -388,14 +393,15 @@ void Conv3d_backward_cuda(
   }
 }
 
+template<typename point_t>
 void ConvTranspose3d_forward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint*     dP,
     float*     Input, int N,
     float*     Output, int M,
     float*     Params,
-    point_data* Kvec, uint Ksize,
+    point_t* Kvec, uint Ksize,
     int     Jump,
     int     Qlevel,
     int     Olevel,
@@ -470,15 +476,16 @@ void ConvTranspose3d_forward_cuda(
   AT_CUDA_CHECK(cudaGetLastError());
 }
 
+template<typename point_t>
 void ConvTranspose3d_backward_cuda(
-    point_data*  d_Proot,
+    point_t*  d_Proot,
     uchar*     dO,
     uint*     dP,
     float*     Input, int N,
     float*     Grad_Inputs,
     float*     Grad_Outputs, int M,
     float*     Params, float* Grad_Params,
-    point_data* Kvec, uint Ksize,
+    point_t* Kvec, uint Ksize,
     int     Jump,
     int     Plevel,
     int     Olevel,
@@ -552,5 +559,23 @@ void ConvTranspose3d_backward_cuda(
     dP += GetPyramid(Pyramid, batch, 1, Olevel, Olevel);
   }
 }
+
+// convolution.cpp passes raw point pointers, so instantiate the launchers for both point types
+#define KAOLIN_CONV_INSTANTIATE(point_t) \
+  template void Conv3d_forward_cuda<point_t>(point_t*, uchar*, uint*, float*, int, float*, \
+      int, float*, point_t*, uint, int, int, int, int, uint*, uint*, uint*, void*, int64_t, \
+      int*, int*, int*, int*); \
+  template void Conv3d_backward_cuda<point_t>(point_t*, uchar*, uint*, float*, int, float*, \
+      float*, int, float*, float*, point_t*, uint, int, int, int, int, uint*, uint*, uint*, \
+      void*, int64_t, int*, int*, int*, int*); \
+  template void ConvTranspose3d_forward_cuda<point_t>(point_t*, uchar*, uint*, float*, int, \
+      float*, int, float*, point_t*, uint, int, int, int, int, uint*, uint*, uint*, void*, \
+      int64_t, int*, int*, int*, int*); \
+  template void ConvTranspose3d_backward_cuda<point_t>(point_t*, uchar*, uint*, float*, int, \
+      float*, float*, int, float*, float*, point_t*, uint, int, int, int, int, uint*, uint*, \
+      uint*, void*, int64_t, int*, int*, int*, int*);
+
+KAOLIN_CONV_INSTANTIATE(short3)
+KAOLIN_CONV_INSTANTIATE(int3)
 
 }  // namespace kaolin

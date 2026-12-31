@@ -15,6 +15,7 @@
 
 
 __all__ = [
+    'point_dtype_for_level',
     'points_to_morton',
     'morton_to_points',
     'points_to_corners',
@@ -32,7 +33,66 @@ import torch
 
 from kaolin import _C
 
-def quantize_points(x, level):
+def _point_max_levels(dtype):
+    return {torch.int16: _C.ops.spc.MAX_LEVELS_INT16,
+            torch.int32: _C.ops.spc.MAX_LEVELS_INT32}.get(dtype)
+
+def point_dtype_for_level(level, dual=False):
+    r"""Returns the point coordinate dtype for an octree of a given level.
+
+    :ref:`Point hierarchies<spc_points>` hold integer coordinates in :math:`[0, 2^\text{level})`.
+    They are ``torch.int16`` by default, which holds levels up to 15. Deeper octrees, up to
+    level 21, need ``torch.int32`` coordinates. 21 levels is the limit of SPC: the
+    :ref:`morton codes<spc_points>` of level 21 use 63 bits, so they stay positive as int64.
+
+    This is the choice made when an SPC op is given ``point_dtype=None`` (the default).
+
+    Args:
+        level (int): The deepest level of the octree.
+        dual (bool): If True, choose for the dual of the octree (the corners of its voxels,
+                     as in :func:`unbatched_make_dual`), which needs one more level.
+                     Default: False.
+
+    Returns:
+        (torch.dtype): ``torch.int16`` if it can hold the level, else ``torch.int32``.
+
+    Raises:
+        ValueError: If the level is deeper than 21 (20 with ``dual``).
+
+    Examples:
+        >>> point_dtype_for_level(15)
+        torch.int16
+        >>> point_dtype_for_level(15, dual=True)
+        torch.int32
+    """
+    needed = level + 1 if dual else level
+    if needed <= _C.ops.spc.MAX_LEVELS_INT16:
+        return torch.int16
+    if needed <= _C.ops.spc.MAX_LEVELS_INT32:
+        return torch.int32
+    raise ValueError(f"level {level}{' (dual)' if dual else ''} is deeper than SPC supports: "
+                     f"the maximum is {_C.ops.spc.MAX_LEVELS_INT32 - (1 if dual else 0)}")
+
+def _check_point_dtype(dtype, level, caller, dual=False):
+    """Raises if ``dtype`` is not a point dtype that can hold ``level`` (+1 if ``dual``)."""
+    max_levels = _point_max_levels(dtype)
+    if max_levels is None:
+        raise TypeError(f"{caller}: point coordinates must be torch.int16 or torch.int32, "
+                        f"got {dtype}")
+    needed = level + 1 if dual else level
+    if needed > max_levels:
+        raise ValueError(f"{caller}: {dtype} points hold up to level {max_levels}, but level "
+                         f"{needed}{' (the dual of level %d)' % level if dual else ''} is "
+                         f"needed; use torch.int32 points")
+
+def _resolve_point_dtype(dtype, level, caller, dual=False):
+    """``None`` -> :func:`point_dtype_for_level`; an explicit dtype is checked instead."""
+    if dtype is None:
+        return point_dtype_for_level(level, dual=dual)
+    _check_point_dtype(dtype, level, caller, dual=dual)
+    return dtype
+
+def quantize_points(x, level, dtype=None):
     r"""Quantize :math:`[-1, 1]` float coordinates in to
     :math:`[0, (2^{level})-1]` integer coords.
 
@@ -42,12 +102,15 @@ def quantize_points(x, level):
         x (torch.Tensor): Floating point coordinates,
                           must be of last dimension 3.
         level (int): Level of the grid
+        dtype (torch.dtype, optional): ``torch.int16`` or ``torch.int32``.
+                                       Default: chosen by :func:`point_dtype_for_level`.
 
     Returns
-        (torch.ShortTensor): Quantized 3D points, of same shape than x.
+        (torch.ShortTensor or torch.IntTensor): Quantized 3D points, of same shape than x.
     """
+    dtype = _resolve_point_dtype(dtype, level, "quantize_points")
     res = 2 ** level
-    qpts = torch.floor(torch.clamp(res * (x + 1.0) / 2.0, 0, res - 1.)).short()
+    qpts = torch.floor(torch.clamp(res * (x + 1.0) / 2.0, 0, res - 1.)).to(dtype)
     return qpts
 
 def unbatched_points_to_octree(points, level, sorted=False):
@@ -57,10 +120,11 @@ def unbatched_points_to_octree(points, level, sorted=False):
     of :math:`[0, 2^level]`. Note that SPC.points does not satisfy this constraint.
 
     Args:
-        points (torch.ShortTensor):
+        points (torch.ShortTensor or torch.IntTensor):
             Quantized 3d points. This is not exactly like SPC points hierarchies
             as this is only the data for a specific level,
             of shape :math:`(\text{num_points}, 3)`.
+            ``torch.int16`` points hold levels up to 15, ``torch.int32`` up to 21.
         level (int): Max level of octree, and the level of the points.
         sorted (bool): True if the points are unique and sorted in morton order.
                        Default=False.
@@ -73,14 +137,14 @@ def unbatched_points_to_octree(points, level, sorted=False):
     if not sorted:
         unique = torch.unique(points.contiguous(), dim=0).contiguous()
         morton = torch.sort(points_to_morton(unique).contiguous())[0]
-        points = morton_to_points(morton.contiguous())
+        points = morton_to_points(morton.contiguous(), dtype=points.dtype)
     return _C.ops.spc.points_to_octree(points.contiguous(), level)
 
 def points_to_morton(points):
     r"""Convert (quantized) 3D points to morton codes.
 
     Args:
-        points (torch.ShortTensor):
+        points (torch.ShortTensor or torch.IntTensor):
             Quantized 3D points. This is not exactly like SPC points hierarchies
             as this is only the data for a specific level,
             of shape :math:`(\text{num_points}, 3)`.
@@ -104,15 +168,21 @@ def points_to_morton(points):
     points = points.reshape(-1, 3)
     return _C.ops.spc.points_to_morton_cuda(points.contiguous()).reshape(*shape)
 
-def morton_to_points(morton):
+def morton_to_points(morton, dtype=None):
     r"""Convert morton codes to points.
 
     Args:
         morton (torch.LongTensor): The morton codes of quantized 3D points,
                                    of shape :math:`(\text{num_points})`.
+        dtype (torch.dtype, optional):
+            ``torch.int16`` or ``torch.int32``. Morton codes don't record their level, so
+            this is not chosen automatically: ``torch.int16`` (the default) holds codes
+            of levels up to 15 and drops the higher bits of deeper codes, with a warning
+            when ``dtype`` is not given; use ``torch.int32`` (up to level 21) for those.
+            See :func:`point_dtype_for_level`.
 
     Returns:
-        (torch.ShortInt):
+        (torch.ShortTensor or torch.IntTensor):
             The points quantized coordinates,
             of shape :math:`(\text{num_points}, 3)`.
 
@@ -128,18 +198,31 @@ def morton_to_points(morton):
     shape = list(morton.shape)
     shape.append(3)
     morton = morton.reshape(-1)
-    return _C.ops.spc.morton_to_points_cuda(morton.contiguous()).reshape(*shape)
+    if dtype is None:
+        dtype = torch.int16
+        # int16 points hold levels up to 15, i.e. 3 * 15 morton bits
+        if morton.numel() > 0 and \
+                int(morton.max()) >> (3 * _C.ops.spc.MAX_LEVELS_INT16) != 0:
+            warnings.warn(
+                "morton_to_points: some codes are deeper than level "
+                f"{_C.ops.spc.MAX_LEVELS_INT16}, which int16 points can't hold, so their high "
+                "bits are dropped; pass dtype=torch.int32 (see point_dtype_for_level).",
+                stacklevel=2)
+    return _C.ops.spc.morton_to_points_cuda(morton.contiguous(), dtype).reshape(*shape)
 
 def points_to_corners(points):
     r"""Calculates the corners of the points assuming each point is the 0th bit corner.
 
     Args:
-        points (torch.ShortTensor): Quantized 3D points,
-                                    of shape :math:`(\text{num_points}, 3)`.
+        points (torch.ShortTensor or torch.IntTensor):
+            Quantized 3D points, of shape :math:`(\text{num_points}, 3)`.
+            The corners of level-:math:`l` points need level :math:`l + 1`, which
+            the points' dtype must hold (``torch.int16``: :math:`l \leq 14`,
+            ``torch.int32``: :math:`l \leq 20`).
 
     Returns:
-        (torch.ShortTensor):
-            Quantized 3D new points,
+        (torch.ShortTensor or torch.IntTensor):
+            Quantized 3D new points, of the same dtype as ``points``,
             of shape :math:`(\text{num_points}, 8, 3)`.
 
     Examples:
@@ -168,6 +251,17 @@ def points_to_corners(points):
     shape = list(points.shape)
     shape.insert(-1, 8)
     return _C.ops.spc.points_to_corners_cuda(points.contiguous()).reshape(*shape)
+
+def _local_voxel_coords(coords, points, level):
+    """In-voxel offsets :math:`2^l (c / 2 + 1/2) - p` of normalized coords in their voxels.
+
+    In float32, :math:`2^l (c / 2 + 1/2)` is rounded to :math:`2^{l - 24}` of a voxel (1/8 at
+    level 21), so past level 15 the offsets are formed exactly in float64, then rounded.
+    """
+    if level > _C.ops.spc.MAX_LEVELS_INT16:
+        local = (2 ** level) * (coords.double() * 0.5 + 0.5) - points.double()
+        return local.to(coords.dtype)
+    return (2 ** level) * (coords * 0.5 + 0.5) - points
 
 class InterpolateTrilinear(torch.autograd.Function):
 
@@ -210,12 +304,10 @@ class InterpolateTrilinear(torch.autograd.Function):
         if is_needs_grad_by_coords:
             # Let N be the number of intersected cells in a batch (e.g. pidx > -1)
             # Let D be the features dimensionality
-            # Shape (N, 3), xyz coords of intersected cells in range [0, 2^lod]
-            coords_ = (2 ** level) * (coords[mask].reshape(-1, 3) * 0.5 + 0.5)
             # Shape (N, 3), quantized xyz coords of intersected cells in range [0, 2^lod]
             points_ = selected_points[:, None].repeat(1, coords.shape[1], 1).reshape(-1, 3)
             # Shape (N, 3), local cell coordinates in range [0.0, 1.0]
-            x_ = coords_ - points_
+            x_ = _local_voxel_coords(coords[mask].reshape(-1, 3), points_, level)
             # Shape (N, 3), 1.0 - local cell coordinates in range [0.0, 1.0]
             _x = 1.0 - x_
             # Shape (N, 8 x 3) tensor of @(coeffs)/@(xyz) where
@@ -263,7 +355,7 @@ def unbatched_interpolate_trilinear(coords, pidx, point_hierarchy, trinkets, fea
                                 This can be computed with :func:`kaolin.ops.spc.unbatched_query`.
 
 
-        point_hierarchy (torch.ShortTensor):
+        point_hierarchy (torch.ShortTensor or torch.IntTensor):
             The point hierarchy of shape :math:`(\text{num_points}, 3)`.
             See :ref:`point_hierarchies <spc_points>` for a detailed description.
 
@@ -297,8 +389,9 @@ def coords_to_trilinear(coords, points, level):
     Args:
         coords (torch.FloatTensor): 3D coordinates of shape :math:`(\text{num_coords}, 3)`
                                     in normalized space [-1, 1].
-        points (torch.ShortTensor): Quantized 3D points (the 0th bit of the voxel x is in),
-                                    of shape :math:`(\text{num_points}, 3)`.
+        points (torch.ShortTensor or torch.IntTensor):
+            Quantized 3D points (the 0th bit of the voxel x is in),
+            of shape :math:`(\text{num_points}, 3)`.
         level (int): The level of SPC to interpolate on.
 
     Returns:
@@ -323,8 +416,9 @@ def coords_to_trilinear_coeffs(coords, points, level):
     Args:
         coords (torch.FloatTensor): 3D coordinates of shape :math:`(\text{num_coords}, 3)`
                                     in normalized space [-1, 1].
-        points (torch.ShortTensor): Quantized 3D points (the 0th bit of the voxel x is in),
-                                    of shape :math:`(\text{num_points}, 3)`.
+        points (torch.ShortTensor or torch.IntTensor):
+            Quantized 3D points (the 0th bit of the voxel x is in),
+            of shape :math:`(\text{num_points}, 3)`.
         level (int): The level of SPC to interpolate on.
 
     Returns:
@@ -335,7 +429,12 @@ def coords_to_trilinear_coeffs(coords, points, level):
     shape[-1] = 8
     points = points.reshape(-1, 3)
     coords = coords.reshape(-1, 3)
-    coords_ = (2 ** level) * (coords * 0.5 + 0.5)
+    if level > _C.ops.spc.MAX_LEVELS_INT16:
+        # the kernel subtracts points from coords_: hand it the in-voxel offsets instead
+        coords_ = _local_voxel_coords(coords, points, level)
+        points = torch.zeros_like(points)
+    else:
+        coords_ = (2 ** level) * (coords * 0.5 + 0.5)
 
     return _C.ops.spc.coords_to_trilinear_cuda(
         coords_.contiguous(), points.contiguous()).reshape(*shape)

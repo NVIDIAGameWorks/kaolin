@@ -134,6 +134,8 @@ Since ``octrees`` use :ref:`packed` batching, we need ``lengths`` a 1D tensor of
 
 :class:`torch.ShortTensor` of shape :math:`(\text{num_nodes}, 3)` correspond to the sparse coordinates at all levels. We refer to this :ref:`packed` tensor as the **structured point hierarchies**.
 
+``torch.int16`` coordinates hold octrees of up to 15 levels. Deeper octrees, up to the SPC limit of 21 levels, use ``torch.int32`` coordinates (:class:`torch.IntTensor`): :func:`kaolin.ops.spc.generate_points` and :class:`kaolin.rep.Spc` switch to them automatically past level 15, see :func:`kaolin.ops.spc.point_dtype_for_level`. The limit of 21 levels keeps the :math:`3 \times 21 = 63`-bit morton codes positive as ``torch.int64``.
+
 The image below show an analogous 2D example.
 
 .. image:: ../img/spc_points.png

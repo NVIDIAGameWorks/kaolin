@@ -27,6 +27,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include "../../spc_math.h"
 #include "../../spc_utils.cuh"
+#include "../../utils.h"
 
 #define BLOCK_SIZE 1024
 
@@ -208,7 +209,8 @@ at::Tensor build_mip2d_cuda(at::Tensor image, at::Tensor In, int mip_levels, flo
 }
 
 
-__global__ void d_Subdivide(uint num, point_data* voxelDataIn, point_data* voxelDataOut, uint* InSum, uint* out_nvsum)
+template<typename point_t>
+__global__ void d_Subdivide(uint num, point_t* voxelDataIn, point_t* voxelDataOut, uint* InSum, uint* out_nvsum)
 {
 	uint tidx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -218,14 +220,14 @@ __global__ void d_Subdivide(uint num, point_data* voxelDataIn, point_data* voxel
 		if (IdxOut != InSum[tidx])
 		{
       out_nvsum[IdxOut] = tidx;
-			point_data Vin = voxelDataIn[tidx];
-			point_data Vout = make_point_data(2 * Vin.x, 2 * Vin.y, 2 * Vin.z);
+			point_t Vin = voxelDataIn[tidx];
+			point_t Vout = make_point_data<point_t>(2 * Vin.x, 2 * Vin.y, 2 * Vin.z);
 
 			uint IdxBase = 8 * IdxOut;
 
 			for (uint i = 0; i < 8; i++)
 			{
-				voxelDataOut[IdxBase + i] = make_point_data(Vout.x + (i >> 2), Vout.y + ((i >> 1) & 0x1), Vout.z + (i & 0x1));
+				voxelDataOut[IdxBase + i] = make_point_data<point_t>(Vout.x + (i >> 2), Vout.y + ((i >> 1) & 0x1), Vout.z + (i & 0x1));
 			}
 		}
 	}
@@ -239,19 +241,23 @@ std::vector<at::Tensor>  subdivide_cuda(at::Tensor Points, at::Tensor Insum)
   at::Tensor NewPoints = at::zeros({8*pass, 3}, Points.options());
   at::Tensor NVSum = at::zeros({pass}, Points.options().dtype(at::kInt));
 
-  point_data*  points = (point_data*)Points.data_ptr<short>();
-  point_data*  new_points = (point_data*)NewPoints.data_ptr<short>();
-
   uint32_t* insum = reinterpret_cast<uint32_t*>(Insum.data_ptr<int>());
   uint32_t* nvsum = reinterpret_cast<uint32_t*>(NVSum.data_ptr<int>());
 
-  if (num != 0u)
-	  d_Subdivide << <(num + 1023) / 1024, 1024 >> >(num, points, new_points, insum, nvsum);
+  // children are at the next level: the caller keeps it within the points' dtype
+  KAOLIN_DISPATCH_POINT_TYPES(Points.scalar_type(), point_t, "subdivide_cuda", [&] {
+    point_t*  points = reinterpret_cast<point_t*>(Points.data_ptr());
+    point_t*  new_points = reinterpret_cast<point_t*>(NewPoints.data_ptr());
+
+    if (num != 0u)
+      d_Subdivide << <(num + 1023) / 1024, 1024 >> >(num, points, new_points, insum, nvsum);
+  });
 
   return { NewPoints, NVSum };
 }
 
-__global__ void d_Compactify(uint num, point_data* voxelDataIn, point_data* voxelDataOut, uint* InSum, int64_t* out_nvsum)
+template<typename point_t>
+__global__ void d_Compactify(uint num, point_t* voxelDataIn, point_t* voxelDataOut, uint* InSum, int64_t* out_nvsum)
 {
 	uint tidx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -274,14 +280,16 @@ std::vector<at::Tensor>  compactify_cuda(at::Tensor Points, at::Tensor Insum)
   at::Tensor NewPoints = at::zeros({pass, 3}, Points.options());
   at::Tensor NVSum = at::zeros({pass}, Points.options().dtype(at::kLong));
 
-  point_data*  points = reinterpret_cast<point_data*>(Points.data_ptr<short>());
-  point_data*  new_points = reinterpret_cast<point_data*>(NewPoints.data_ptr<short>());
-
   uint32_t* insum = reinterpret_cast<uint32_t*>(Insum.data_ptr<int>());
   int64_t* nvsum = reinterpret_cast<int64_t*>(NVSum.data_ptr<int64_t>());
 
-  if (num != 0u)
-	  d_Compactify << <(num + 1023) / 1024, 1024 >> >(num, points, new_points, insum, nvsum);
+  KAOLIN_DISPATCH_POINT_TYPES(Points.scalar_type(), point_t, "compactify_cuda", [&] {
+    point_t*  points = reinterpret_cast<point_t*>(Points.data_ptr());
+    point_t*  new_points = reinterpret_cast<point_t*>(NewPoints.data_ptr());
+
+    if (num != 0u)
+      d_Compactify << <(num + 1023) / 1024, 1024 >> >(num, points, new_points, insum, nvsum);
+  });
 
   return { NewPoints, NVSum };
 }

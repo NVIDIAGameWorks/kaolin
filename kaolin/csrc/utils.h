@@ -18,6 +18,7 @@
 #include <ATen/ATen.h>
 #include <typeinfo>
 #include <cuda.h>
+#include <vector_types.h>
 
 #define PRIVATE_CASE_TYPE(ENUM_TYPE, TYPE, TYPE_NAME, ...) \
   case ENUM_TYPE: { \
@@ -88,6 +89,28 @@
         AT_ERROR(#SCOPE_NAME, " not implemented for '", toString(TYPE), "'"); \
     } \
   }()
+
+// Dispatch on an SPC point-coordinate dtype: kShort -> TYPE_NAME = short3 (the default int16
+// path), kInt -> TYPE_NAME = int3 (int32, deep octrees). SpcPoint<TYPE_NAME> (spc_math.h) gives
+// the type's limits. Kernels can't be launched from host-compiled .cpp files, so dispatch in
+// the .cu impl, or call explicitly instantiated template<typename point_t> launchers.
+#define KAOLIN_DISPATCH_POINT_TYPES(TYPE, TYPE_NAME, SCOPE_NAME, ...) \
+  [&] { \
+    switch(TYPE) \
+    { \
+      PRIVATE_CASE_TYPE(at::ScalarType::Short, short3, TYPE_NAME, __VA_ARGS__) \
+      PRIVATE_CASE_TYPE(at::ScalarType::Int, int3, TYPE_NAME, __VA_ARGS__) \
+      default: \
+        AT_ERROR(#SCOPE_NAME, ": point coordinates must be int16 or int32, got '", \
+                 toString(TYPE), "'"); \
+    } \
+  }()
+
+// Deepest octree level whose point coordinates fit an SPC point dtype (needs spc_math.h).
+#define KAOLIN_SPC_POINT_MAX_LEVELS(TYPE) \
+  KAOLIN_DISPATCH_POINT_TYPES(TYPE, point_t, "spc_point_max_levels", [&] { \
+    return SpcPoint<point_t>::kMaxLevels; \
+  })
 
 #ifdef __CUDACC__
 #define _EXP(x) __expf(x) // faster exp

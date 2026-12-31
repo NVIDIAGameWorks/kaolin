@@ -165,6 +165,7 @@ def unbatched_pointcloud_to_spc(pointcloud, level, features=None):
         (kaolin.rep.Spc):
         A Structured Point Cloud (SPC) object, holding a single-item batch.
     """
+    # int16 points up to level 15, int32 beyond; kept through the morton round trip
     points = quantize_points(pointcloud.contiguous(), level)
 
     # Avoid duplications if cells occupy more than one point
@@ -173,7 +174,7 @@ def unbatched_pointcloud_to_spc(pointcloud, level, features=None):
 
     # Create octree hierarchy
     morton, keys = torch.sort(points_to_morton(unique.contiguous()).contiguous())
-    points = morton_to_points(morton.contiguous())
+    points = morton_to_points(morton.contiguous(), dtype=points.dtype)
     octree = unbatched_points_to_octree(points, level, sorted=True)
 
     # Organize features for octree leaf nodes

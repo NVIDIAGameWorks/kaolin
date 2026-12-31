@@ -19,6 +19,7 @@ import torch
 from kaolin.ops.spc import scan_octrees, generate_points, bits_to_uint8
 
 from kaolin.render.spc import unbatched_raytrace, mark_pack_boundaries
+from kaolin.ops.spc import quantize_points, unbatched_points_to_octree, unbatched_get_level_points
 
 class TestRaytrace:
     @pytest.fixture(autouse=True)
@@ -348,3 +349,106 @@ class TestRaytrace:
                                            device='cuda', dtype=torch.bool)
         assert torch.equal(first_hits, expected_first_hits)
 
+# ---------------------------------------------------------------------------------------
+# int32 (int3) point coordinates: identical to int16 where both fit, and correct for
+# octrees deeper than 15 levels (up to 21).
+# ---------------------------------------------------------------------------------------
+
+def _scan(octree):
+    return scan_octrees(octree, torch.tensor([len(octree)], dtype=torch.int32))
+
+def _random_points(level, num, seed):
+    g = torch.Generator(device='cpu').manual_seed(seed)
+    pts = torch.randint(0, 2 ** level, (num, 3), generator=g, dtype=torch.int64)
+    return pts.to(torch.int32).cuda()
+
+def _single_path_octree(level):
+    """Octree with one node per level; level l takes child (3 * l + 5) % 8."""
+    children = [(3 * l + 5) % 8 for l in range(level)]
+    octree = torch.tensor([1 << c for c in children], dtype=torch.uint8, device='cuda')
+    code = 0
+    for c in children:
+        code = 8 * code + c
+    return octree, code
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+def test_raytrace_level_limit():
+    # raytrace takes max_level below the points' limit: int16 up to 14, int32 up to 20;
+    # the int16 error points to int32 points
+    octree, _ = _single_path_octree(15)
+    _, pyramid, exsum = _scan(octree)
+    ph32 = generate_points(octree, pyramid, exsum, point_dtype=torch.int32)
+    origin = torch.tensor([[0.01, 0.02, -3.0]], device='cuda')
+    direction = torch.tensor([[0.0, 0.0, 1.0]], device='cuda')
+    unbatched_raytrace(octree, ph32, pyramid[0], exsum, origin, direction, 15)
+    with pytest.raises(RuntimeError, match='point_dtype=torch.int32'):
+        unbatched_raytrace(octree, ph32.short(), pyramid[0], exsum, origin, direction, 15)
+
+@pytest.mark.parametrize('level', [1, 4, 9, 14])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+class TestInt16Int32Identity:
+    """The int32 path must reproduce the int16 path exactly where int16 can hold the level."""
+
+    @pytest.fixture(autouse=True)
+    def cloud(self):
+        g = torch.Generator(device='cpu').manual_seed(0)
+        d = torch.randn(8000, 3, generator=g)
+        d = d / d.norm(dim=1, keepdim=True) * 0.8
+        return d.clamp(-1, 1).cuda()
+
+    @pytest.fixture(autouse=True)
+    def spc16(self, cloud, level):
+        points = quantize_points(cloud, level, dtype=torch.int16)
+        octree = unbatched_points_to_octree(points, level)
+        _, pyramid, exsum = _scan(octree)
+        ph = generate_points(octree, pyramid, exsum, point_dtype=torch.int16)
+        return octree, pyramid, exsum, ph
+
+    def test_raytrace(self, spc16, level):
+        octree, pyramid, exsum, ph16 = spc16
+        g = torch.Generator(device='cpu').manual_seed(2)
+        origin = torch.tensor([[0.05, 0.1, -3.0]], device='cuda').repeat(1000, 1)
+        direction = torch.randn(1000, 3, generator=g).cuda() * 0.15
+        direction[:, 2] = 1.
+        direction = direction / direction.norm(dim=1, keepdim=True)
+        for with_exit in (False, True):
+            r16 = unbatched_raytrace(octree, ph16, pyramid[0], exsum, origin, direction, level,
+                                     with_exit=with_exit)
+            r32 = unbatched_raytrace(octree, ph16.int(), pyramid[0], exsum, origin, direction,
+                                     level, with_exit=with_exit)
+            for a, b in zip(r16, r32):
+                assert torch.equal(a, b)
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+class TestDeepRaytrace:
+    level = 18
+
+    @pytest.fixture(autouse=True)
+    def deep_spc(self):
+        pts = _random_points(self.level, 200, seed=7)
+        octree = unbatched_points_to_octree(pts, self.level)
+        _, pyramid, exsum = _scan(octree)
+        ph = generate_points(octree, pyramid, exsum)
+        assert ph.dtype == torch.int32
+        return octree, pyramid, exsum, ph
+
+    def test_raytrace(self, deep_spc):
+        octree, pyramid, exsum, ph = deep_spc
+        leaves = unbatched_get_level_points(ph, pyramid[0], self.level)
+        half = 1.0 / 2 ** self.level
+        centers = (leaves.double() + 0.5) / 2 ** self.level * 2 - 1
+        # nearly axis-aligned rays from z = -2 through each leaf center
+        origin = centers.clone()
+        origin[:, 2] = -2.
+        direction = torch.tensor([[1e-8, 1e-8, 1.]], device='cuda', dtype=torch.double)
+        direction = (direction / direction.norm()).repeat(len(leaves), 1)
+        ridx, pidx, depth = unbatched_raytrace(octree, ph, pyramid[0], exsum, origin.float(),
+                                               direction.float(), self.level)
+        first = torch.ones_like(ridx, dtype=torch.bool)
+        first[1:] = ridx[1:] != ridx[:-1]
+        assert torch.equal(ridx[first].long(), torch.arange(len(leaves), device='cuda'))
+        assert torch.equal(pidx[first].long(), torch.arange(len(leaves), device='cuda')
+                           + int(pyramid[0, 1, self.level]))
+        expected_depth = (centers[:, 2] - half) + 2.
+        assert torch.allclose(depth[first, 0].double(), expected_depth, atol=1e-5)

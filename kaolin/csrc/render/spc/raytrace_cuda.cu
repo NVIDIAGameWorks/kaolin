@@ -35,6 +35,7 @@
 #include "../../spc_math.h"
 #include "../../spc_utils.cuh"
 #include "spc_render_utils.cuh"
+#include "../../utils.h"
 
 namespace kaolin {
 
@@ -78,10 +79,11 @@ init_nuggets_cuda_kernel(
 // This function will iterate over the nuggets (ray intersection proposals) and determine if they 
 // result in an intersection. If they do, the info tensor is populated with the # of child nodes
 // as determined by the input octree.
+template<typename point_t>
 __global__ void
 decide_cuda_kernel(
     const uint num, 
-    const point_data* __restrict__ points, 
+    const point_t* __restrict__ points, 
     const float3* __restrict__ ray_o, 
     const float3* __restrict__ ray_d,
     const uint2* __restrict__ nuggets, 
@@ -95,7 +97,7 @@ decide_cuda_kernel(
   if (tidx < num) {
     uint ridx = nuggets[tidx].x;
     uint pidx = nuggets[tidx].y;
-    point_data p = points[pidx];
+    point_t p = points[pidx];
     float3 o = ray_o[ridx];
     float3 d = ray_d[ridx];
 
@@ -130,10 +132,11 @@ decide_cuda_kernel(
 }
 
 // Overloaded version of function above that returns depth of voxel/ ray entry points
+template<typename point_t>
 __global__ void
 decide_cuda_kernel(
     const uint num, 
-    const point_data* __restrict__ points, 
+    const point_t* __restrict__ points, 
     const float3* __restrict__ ray_o, 
     const float3* __restrict__ ray_d,
     const uint2* __restrict__ nuggets, 
@@ -147,7 +150,7 @@ decide_cuda_kernel(
   if (tidx < num) {
     uint ridx = nuggets[tidx].x;
     uint pidx = nuggets[tidx].y;
-    point_data p = points[pidx];
+    point_t p = points[pidx];
     float3 o = ray_o[ridx];
     float3 d = ray_d[ridx];
 
@@ -176,10 +179,11 @@ decide_cuda_kernel(
 }
 
 // Overloaded version of function above that returns depth of voxel/ ray entry and exit points
+template<typename point_t>
 __global__ void
 decide_cuda_kernel(
     const uint num, 
-    const point_data* __restrict__ points, 
+    const point_t* __restrict__ points, 
     const float3* __restrict__ ray_o, 
     const float3* __restrict__ ray_d,
     const uint2* __restrict__ nuggets, 
@@ -193,7 +197,7 @@ decide_cuda_kernel(
   if (tidx < num) {
     uint ridx = nuggets[tidx].x;
     uint pidx = nuggets[tidx].y;
-    point_data p = points[pidx];
+    point_t p = points[pidx];
     float3 o = ray_o[ridx];
     float3 d = ray_d[ridx];
 
@@ -223,13 +227,14 @@ decide_cuda_kernel(
 
 // This function will iterate over the nugget array, and for each nuggets stores the child indices of the
 // nuggets (as defined by the octree tensor) 
+template<typename point_t>
 __global__ void
 subdivide_cuda_kernel(
     const uint num, 
     const uint2* __restrict__ nuggets_in, 
     uint2* __restrict__ nuggets_out, 
     const float3* __restrict__ ray_o,
-    const point_data* __restrict__ points, 
+    const point_t* __restrict__ points, 
     const uint8_t* __restrict__ octree, 
     const uint* __restrict__ inclusive_sum, 
     const uint* __restrict__ info,
@@ -240,7 +245,7 @@ subdivide_cuda_kernel(
   if (tidx < num && info[tidx]) {
     uint ridx = nuggets_in[tidx].x;
     int pidx = nuggets_in[tidx].y;
-    point_data p = points[pidx];
+    point_t p = points[pidx];
 
     uint base_idx = prefix_sum[tidx];
 
@@ -502,7 +507,8 @@ cumsum_reverse_cuda_kernel(
   } 
 }
 
-std::vector<at::Tensor> raytrace_cuda_impl(
+template<typename point_t>
+static std::vector<at::Tensor> raytrace_cuda_impl_t(
     at::Tensor octree,
     at::Tensor points,
     at::Tensor pyramid,
@@ -517,7 +523,7 @@ std::vector<at::Tensor> raytrace_cuda_impl(
   uint num = ray_o.size(0);
   
   uint8_t* octree_ptr = octree.data_ptr<uint8_t>();
-  point_data* points_ptr = reinterpret_cast<point_data*>(points.data_ptr<short>());
+  point_t* points_ptr = reinterpret_cast<point_t*>(points.data_ptr());
   uint*  inclusive_sum_ptr = reinterpret_cast<uint*>(inclusive_sum.data_ptr<int>());
   float3* ray_o_ptr = reinterpret_cast<float3*>(ray_o.data_ptr<float>());
   float3* ray_d_ptr = reinterpret_cast<float3*>(ray_d.data_ptr<float>());
@@ -624,6 +630,23 @@ std::vector<at::Tensor> raytrace_cuda_impl(
   } else {
     return { nuggets0.index({Slice(0, num)}).contiguous() };
   }
+}
+
+std::vector<at::Tensor> raytrace_cuda_impl(
+    at::Tensor octree,
+    at::Tensor points,
+    at::Tensor pyramid,
+    at::Tensor inclusive_sum,
+    at::Tensor ray_o,
+    at::Tensor ray_d,
+    uint32_t max_level,
+    uint32_t target_level,
+    bool return_depth,
+    bool with_exit) {
+  return KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "raytrace_cuda", [&] {
+    return raytrace_cuda_impl_t<point_t>(octree, points, pyramid, inclusive_sum, ray_o, ray_d,
+                                         max_level, target_level, return_depth, with_exit);
+  });
 }
 
 void mark_pack_boundaries_cuda_impl(

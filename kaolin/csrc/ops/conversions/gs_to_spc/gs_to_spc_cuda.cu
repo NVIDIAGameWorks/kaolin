@@ -29,6 +29,7 @@
 
 #include "../../../spc_math.h"
 #include "../../../spc_utils.cuh"
+#include "../../../utils.h"
 
 namespace kaolin {
 
@@ -105,13 +106,13 @@ subdivide_cuda_kernel(
   if (occupancy[tidx]) {
     uint64_t triangle_id = triangle_id_in[tidx]; //triangle id
 
-    point_data p_in = to_point(morton_codes_in[tidx]);
-    point_data p_out = make_point_data(2 * p_in.x, 2 * p_in.y, 2 * p_in.z);
+    int3 p_in = to_point<int3>(morton_codes_in[tidx]);
+    int3 p_out = make_point_data<int3>(2 * p_in.x, 2 * p_in.y, 2 * p_in.z);
 
     uint32_t base_idx = tidx == 0 ? 0 : prefix_sum[tidx-1];
 
     for (uint32_t i = 0; i < 8; i++) {
-      point_data p = make_point_data(p_out.x+(i>>2), p_out.y+((i>>1)&0x1), p_out.z+(i&0x1));
+      int3 p = make_point_data<int3>(p_out.x+(i>>2), p_out.y+((i>>1)&0x1), p_out.z+(i&0x1));
       morton_codes_out[base_idx] = to_morton(p);
       triangle_id_out[base_idx] = triangle_id;
       base_idx++;
@@ -331,7 +332,7 @@ decide_cuda_kernel(
   uint64_t gaus_idx = gaus_id[tidx];
 
   float3 mean = means3D[gaus_idx];
-  point_data gridPos = to_point(morton_codes[tidx]);
+  int3 gridPos = to_point<int3>(morton_codes[tidx]);
 
   float two_level = (float)(0x1 << level);
   float voxelSize = 2.0f/two_level;
@@ -524,7 +525,7 @@ MergeOpacities_kernel(
   uint32_t tidx = blockDim.x * blockIdx.x + threadIdx.x;
   if (tidx >= num) return;
 
-  point_data gridPos = to_point(morton_codes[tidx]); // morton code to point (voxel coordinates)
+  int3 gridPos = to_point<int3>(morton_codes[tidx]); // morton code to point (voxel coordinates)
   uint64_t gidx =  gaus_id[tidx]; // corresponding gauss id
   uint32_t base_idx = tidx == 0 ? 0 : prefix_sum[tidx-1]; // voxel index in unquified list
   float3 mean = means3D[gidx]; // mean of gaussian
@@ -561,7 +562,8 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
   const at::Tensor& rotations,
   const float iso,
   const float tol,
-  const uint32_t target_level) {
+  const uint32_t target_level,
+  const at::ScalarType point_dtype) {
 
   const at::cuda::OptionalCUDAGuard device_guard(at::device_of(means3D));
   auto stream = at::cuda::getCurrentCUDAStream();
@@ -575,6 +577,16 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
   at::Tensor AABBgs = at::empty({ngaus, 6}, means3D.options());
   // axes aligned contact points with the ellisoid - untranslated
   at::Tensor ContactPnts = at::empty({ngaus, 9}, means3D.options());
+
+  // no Gaussian reaches a voxel: same four outputs as below, with zero intersections
+  auto empty_result = [&]() -> std::vector<at::Tensor> {
+    return {
+      at::empty({0, 3}, means3D.options().dtype(point_dtype)),
+      at::empty({0}, means3D.options().dtype(at::kLong)),
+      at::empty({0}, means3D.options().dtype(at::kBool)),
+      Cov3DInvs.contiguous()};
+  };
+  if (ngaus == 0) return empty_result();
 
   computeCov3DInv_kernel<<<(ngaus + NUM_THREADS - 1) / NUM_THREADS, NUM_THREADS, 0, stream>>>(
     ngaus,
@@ -635,8 +647,7 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
                     sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
 
     if (next_cnt == 0) {
-      at::Tensor mcodes = at::empty({0}, means3D.options().dtype(at::kLong));
-      return { mcodes };
+      return empty_result();
     } else {
       // re-allocate local GPU storage
       morton_codes[(curr_buf + 1) % 2].resize_({next_cnt});
@@ -703,12 +714,14 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
     reinterpret_cast<uint64_t*>(morton_codes[(curr_buf + 1) % 2].data_ptr<int64_t>()), 
     reinterpret_cast<uint32_t*>(occupancy.data_ptr<int>()));
 
-  at::Tensor points = at::empty({curr_cnt, 3}, means3D.options().dtype(at::kShort));
+  at::Tensor points = at::empty({curr_cnt, 3}, means3D.options().dtype(point_dtype));
 
-  morton_to_points_cuda_kernel<<<(curr_cnt + NUM_THREADS - 1) / NUM_THREADS, NUM_THREADS, 0, stream>>>(
-    reinterpret_cast<uint64_t*>(morton_codes[(curr_buf + 1) % 2].data_ptr<int64_t>()),
-    reinterpret_cast<point_data*>(points.data_ptr<short>()),
-    curr_cnt);
+  KAOLIN_DISPATCH_POINT_TYPES(point_dtype, point_t, "gs_to_spc_cuda", [&] {
+    morton_to_points_cuda_kernel<<<(curr_cnt + NUM_THREADS - 1) / NUM_THREADS, NUM_THREADS, 0, stream>>>(
+      reinterpret_cast<uint64_t*>(morton_codes[(curr_buf + 1) % 2].data_ptr<int64_t>()),
+      reinterpret_cast<point_t*>(points.data_ptr()),
+      curr_cnt);
+  });
 
   return {
     points.contiguous(),
@@ -717,10 +730,11 @@ std::vector<at::Tensor> gs_to_spc_cuda_impl(
     Cov3DInvs.contiguous()};
 }
 
+template<typename point_t>
 __global__ void
 integrate_gs_kernel(
   const uint32_t                  num, 
-  const point_data* __restrict__  points, // voxel morton codes, sorted
+  const point_t* __restrict__     points, // voxel coordinates, sorted
   const float                     voxel_size,
   const uint64_t*   __restrict__  gaus_id, // corresponding gauss ids
   const float3*     __restrict__  means3D, 
@@ -732,7 +746,7 @@ integrate_gs_kernel(
   uint32_t tidx = blockDim.x * blockIdx.x + threadIdx.x;
   if (tidx >= num) return;
 
-  point_data p = points[tidx];
+  point_t p = points[tidx];
   float3 fp = make_float3(voxel_size * p.x - 1.0, voxel_size * p.y - 1.0, voxel_size * p.z - 1.0);
 
   uint64_t gidx = gaus_id[tidx];
@@ -788,18 +802,21 @@ at::Tensor integrate_gs_cuda_impl(
   float voxel_size = 2.0f / ((float)(0x1 << level));
 
   at::Tensor results = at::empty({psize}, points.options().dtype(at::kFloat));
+  if (psize == 0) return results;
 
-  integrate_gs_kernel << <(psize + NUM_THREADS - 1) / NUM_THREADS, NUM_THREADS, 0, stream>>> (
-    psize,
-    reinterpret_cast<point_data*>(points.data_ptr<short>()),
-    voxel_size,
-    reinterpret_cast<uint64_t*>(gaus_id.data_ptr<int64_t>()),
-    reinterpret_cast<float3*>(means3D.data_ptr<float>()),
-    Cov3DInvs.data_ptr<float>(),
-    opacities.data_ptr<float>(),
-    step,
-    results.data_ptr<float>()
-  );
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "integrate_gs_cuda", [&] {
+    integrate_gs_kernel << <(psize + NUM_THREADS - 1) / NUM_THREADS, NUM_THREADS, 0, stream>>> (
+      psize,
+      reinterpret_cast<point_t*>(points.data_ptr()),
+      voxel_size,
+      reinterpret_cast<uint64_t*>(gaus_id.data_ptr<int64_t>()),
+      reinterpret_cast<float3*>(means3D.data_ptr<float>()),
+      Cov3DInvs.data_ptr<float>(),
+      opacities.data_ptr<float>(),
+      step,
+      results.data_ptr<float>()
+    );
+  });
 
   return results;
 }

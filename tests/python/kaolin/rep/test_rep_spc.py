@@ -240,3 +240,34 @@ class TestSpc:
             #typo on purpose
             _test_func(**spc.to_dict(), anotherarg=1)
 
+
+
+class TestSpcPointDtype:
+    """Spc accepts int16 or int32 point hierarchies, and int16 only up to level 15."""
+
+    @staticmethod
+    def _single_path(level, dtype):
+        # one voxel per level along the path to the origin: byte 1 at every level
+        octrees = torch.ones(level, dtype=torch.uint8, device='cuda')
+        lengths = torch.tensor([level], dtype=torch.int)
+        points = torch.zeros((level + 1, 3), dtype=dtype, device='cuda')
+        return octrees, lengths, points
+
+    @pytest.mark.parametrize('dtype', [torch.int16, torch.int32])
+    def test_accepts_point_dtype(self, dtype):
+        octrees, lengths, points = self._single_path(4, dtype)
+        spc = Spc(octrees, lengths, max_level=4, point_hierarchies=points)
+        assert spc.point_hierarchies.dtype == dtype
+
+    def test_int16_too_shallow_for_level_raises(self):
+        octrees, lengths, points = self._single_path(16, torch.int16)
+        with pytest.raises(AssertionError, match='int32'):
+            Spc(octrees, lengths, max_level=16, point_hierarchies=points)
+        # int32 holds it
+        Spc(octrees, lengths, max_level=16, point_hierarchies=points.int())
+
+    @pytest.mark.parametrize('dtype', [torch.int64, torch.float32, torch.uint8])
+    def test_rejects_other_dtypes(self, dtype):
+        octrees, lengths, points = self._single_path(4, dtype)
+        with pytest.raises(AssertionError, match='point_hierarchies'):
+            Spc(octrees, lengths, max_level=4, point_hierarchies=points)

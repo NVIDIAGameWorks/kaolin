@@ -26,7 +26,8 @@
 
 namespace kaolin {
 
-void generate_points_cuda_impl(
+template<typename point_t>
+static void generate_points_cuda_impl_t(
     at::Tensor octrees,
     at::Tensor points,
     at::Tensor morton,
@@ -35,7 +36,7 @@ void generate_points_cuda_impl(
   int batch_size = pyramid.size(0);
   int max_level = pyramid.size(2) - 2;
 
-  point_data* points_ptr = reinterpret_cast<point_data*>(points.data_ptr<int16_t>());
+  point_t* points_ptr = reinterpret_cast<point_t*>(points.data_ptr());
   morton_code* morton_ptr = reinterpret_cast<morton_code*>(morton.data_ptr<int64_t>());
   uint* prefix_sum_ptr = reinterpret_cast<uint*>(prefix_sum.data_ptr<int>());
   uchar* octree_ptr = octrees.data_ptr<uint8_t>();
@@ -76,6 +77,18 @@ void generate_points_cuda_impl(
   }
 
   AT_CUDA_CHECK(cudaGetLastError());
+}
+
+// points is allocated by the caller; its dtype (int16 / int32) selects the point type
+void generate_points_cuda_impl(
+    at::Tensor octrees,
+    at::Tensor points,
+    at::Tensor morton,
+    at::Tensor pyramid,
+    at::Tensor prefix_sum) {
+  KAOLIN_DISPATCH_POINT_TYPES(points.scalar_type(), point_t, "generate_points_cuda", [&] {
+    generate_points_cuda_impl_t<point_t>(octrees, points, morton, pyramid, prefix_sum);
+  });
 }
 
 }  // namespace kaolin

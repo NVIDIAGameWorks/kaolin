@@ -37,11 +37,18 @@ def unbatched_raytrace(octree, point_hierarchy, pyramid, exsum, origin, directio
 
     The SPC model will be always normalized between -1 and 1 for each axis.
 
+    .. note::
+        The octree's ``max_level`` must be below 15 for ``torch.int16`` point hierarchies
+        and below 21 for ``torch.int32``. The ray / voxel tests run in float32, in which a
+        level-21 voxel is only a few ulps wide in :math:`[-1, 1]`: from about level 17 on,
+        hits near voxel boundaries and the returned depths lose accuracy.
+
     Args:
         octree (torch.ByteTensor): the octree structure,
                                    of shape :math:`(\text{num_bytes})`.
-        point_hierarchy (torch.ShortTensor): the point hierarchy associated to the octree,
-                                             of shape :math:`(\text{num_points}, 3)`.
+        point_hierarchy (torch.ShortTensor or torch.IntTensor):
+            the point hierarchy associated to the octree,
+            of shape :math:`(\text{num_points}, 3)`.
         pyramid (torch.IntTensor): the pyramid associated to the octree,
                                    of shape :math:`(2, \text{max_level} + 2)`.
         exsum (torch.IntTensor): the prefix sum associated to the octree,
