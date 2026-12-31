@@ -701,6 +701,23 @@ class TestMeshes:
         mesh_in = usd.import_mesh(path_or_stage)
         assert torch.allclose(mesh_in.uvs, uvs)
 
+    @pytest.mark.parametrize('num_uvs', [4, 2], ids=['vertex_count', 'face_count'])
+    def test_export_indexed_uvs_with_matching_count(self, tmp_path, num_uvs):
+        vertices = torch.tensor([[0., 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+        faces = torch.tensor([[2, 3, 0], [0, 1, 2]])
+        uvs = torch.tensor([[0., 0], [1, 0], [1, 1], [0, 1]])[:num_uvs]
+        face_uvs_idx = torch.tensor([[0, 2, 1], [3, 1, 2]]) % num_uvs
+        out_path = str(tmp_path / 'indexed_uvs.usda')
+        scene_path = '/World/mesh_0'
+        usd.export_mesh(out_path, scene_path=scene_path, vertices=vertices, faces=faces,
+                        uvs=uvs, face_uvs_idx=face_uvs_idx)
+
+        stage = Usd.Stage.Open(out_path)
+        pv = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath(scene_path)).GetPrimvar('st')
+        assert pv.GetInterpolation() == 'faceVarying'
+        assert list(pv.GetIndices()) == face_uvs_idx.flatten().tolist()
+        torch.testing.assert_close(usd.import_mesh(out_path).face_uvs, uvs[face_uvs_idx])
+
     @pytest.mark.parametrize('input_stage', [False, True])
     def test_import_st_no_indices_vertex(self, out_dir, mesh, input_stage):
         out_path = os.path.join(out_dir, 'st_no_indices_vertex.usda')
