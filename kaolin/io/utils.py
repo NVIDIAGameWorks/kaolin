@@ -1,4 +1,4 @@
-# Copyright (c) 2022-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -199,8 +199,24 @@ def read_image_from_buffer(buffer):
     return _torch_img_from_pil(img)
 
 def _torch_img_from_pil(img):
+    # Pixels in mode P are positions in the color table.
+    is_palette = img.mode == 'P'
+    if is_palette:
+        img = img.copy()
+        # Pillow keeps the alpha of the color table in info or in the palette itself.
+        if isinstance(img.info.get('transparency'), (bytes, int)) or img.palette.mode.endswith('A'):
+            img = img.convert('RGBA')
+        else:
+            # A PNG text chunk named transparency is not alpha data.
+            img.info.pop('transparency', None)
+            img = img.convert('RGB')
+
     # Note: > 10x faster than ((torch.FloatTensor(img.getdata())).reshape(*img.size, -1) / 255.).permute(2, 0, 1)
     res = torch.from_numpy(np.array(img))
+    if (is_palette and img.mode == 'RGB'
+            and torch.equal(res[..., 0], res[..., 1])
+            and torch.equal(res[..., 0], res[..., 2])):
+        res = res[..., :1]
     if len(res.shape) == 2:
         res = res.unsqueeze(-1)
     if res.dtype == torch.bool:  # Skip normalization

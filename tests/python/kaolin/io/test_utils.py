@@ -1,4 +1,4 @@
-# Copyright (c) 2019,20-22, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019,20-22,26, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
 import os
 import posixpath
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 import pytest
 import numpy as np
 import shutil
@@ -148,6 +149,45 @@ class TestUtils:
         utils.write_image(image[..., 0] if channel_format == 'hwc' else image[0, ...], path)
         image_read = utils.read_image(path)  # chw
         check_allclose(image_orig[..., :1].cpu(), image_read)
+
+    @pytest.mark.parametrize('colors, transparency, expected', [
+        ([(255, 0, 0), (0, 0, 255)], None, [[255, 0, 0], [0, 0, 255]]),
+        ([(255, 0, 0), (0, 0, 255)], bytes([255, 128]), [[255, 0, 0, 255], [0, 0, 255, 128]]),
+        ([(255, 0, 0), (0, 0, 255)], 'text', [[255, 0, 0], [0, 0, 255]]),
+        ([(200, 200, 200), (40, 40, 40)], None, [[200], [40]]),
+        ([(200, 200, 200), (40, 40, 40)], bytes([255, 128]), [[200, 200, 200, 255], [40, 40, 40, 128]]),
+        ([(200, 200, 200), (40, 40, 40)], 'text', [[200], [40]]),
+    ], ids=['color', 'color_alpha', 'color_text', 'gray', 'gray_alpha', 'gray_text'])
+    def test_read_palette_image(self, out_dir, colors, transparency, expected):
+        image = Image.new('P', (2, 1))
+        image.putpalette([value for color in colors for value in color])
+        image.putpixel((1, 0), 1)
+        path = os.path.join(out_dir, 'palette.png')
+        if isinstance(transparency, str):  # a text chunk with this name is not alpha data
+            info = PngInfo()
+            info.add_text('transparency', transparency)
+            image.save(path, pnginfo=info)
+        else:
+            image.save(path, transparency=transparency)
+        with Image.open(path) as saved:
+            assert saved.mode == 'P'
+            assert saved.info.get('transparency') == transparency
+
+        expected = torch.tensor([expected]) / 255.
+        assert torch.equal(utils.read_image(path), expected)
+        with open(path, 'rb') as f:
+            assert torch.equal(utils.read_image_from_buffer(f.read()), expected)
+
+    def test_palette_image_rgba_table(self):
+        # Pillow can hold alpha in the color table itself, for example for a TGA file.
+        image = Image.new('P', (2, 1))
+        image.putpalette([255, 0, 0, 255, 0, 0, 255, 128], 'RGBA')
+        image.putpixel((1, 0), 1)
+        assert image.palette.mode == 'RGBA'
+        assert 'transparency' not in image.info
+
+        expected = torch.tensor([[[255, 0, 0, 255], [0, 0, 255, 128]]]) / 255.
+        assert torch.equal(utils._torch_img_from_pil(image), expected)
 
 
 def get_test_image(filename):
