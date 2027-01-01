@@ -5,7 +5,7 @@ You can send us pull requests to help improve Kaolin, if you are just getting st
 
 Kaolin team members will be assigned to review your pull requests. Once your change passes the review and the continuous integration checks, a Kaolin member will approve and merge them to the repository.
 
-If you want to contribute, [Gitlab issues](https://gitlab-master.nvidia.com/Toronto_DL_Lab/kaolin-reformat/-/issues) are a good starting point, especially the ones with the label [good first issue](https://gitlab-master.nvidia.com/Toronto_DL_Lab/kaolin-reformat/-/issues?scope=all&utf8=%E2%9C%93&state=opened&label_name[]=good%20first%20issue). If you started working on an issue, leave a comment so other people know that you're working on it, you can also coordinate with others on the issue comment threads.
+If you want to contribute, [GitHub issues](https://github.com/NVIDIAGameWorks/kaolin/issues) are a good starting point, especially the ones with the label [good first issue](https://github.com/NVIDIAGameWorks/kaolin/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). If you started working on an issue, leave a comment so other people know that you're working on it, you can also coordinate with others on the issue comment threads.
 
 ## Pull Request Checklist
 
@@ -259,11 +259,11 @@ at::Tensor foo_cuda(
 
 
 #### Python coding style
-We follow [PEP8 Style Guide](https://www.python.org/dev/peps/pep-0008/) with some exceptions listed in [flake8 config file](https://gitlab-master.nvidia.com/Toronto_DL_Lab/kaolin-reformat/.flake8) and generally follow PyTorch naming conventions.
+We follow [PEP8 Style Guide](https://www.python.org/dev/peps/pep-0008/) with some exceptions listed in [flake8 config file](https://github.com/NVIDIAGameWorks/kaolin/blob/master/.flake8) and generally follow PyTorch naming conventions.
 
 It is enforced using [flake8](https://pypi.org/project/flake8/), with [flake8-bugbear](https://pypi.org/project/flake8-bugbear/), [flake8-comprehensions](https://pypi.org/project/flake8-comprehensions/), [flake8-mypy](https://pypi.org/project/flake8-mypy/) and [flake8-pyi](https://pypi.org/project/flake8-pyi/)
 
-To run flake8 execute ``flake8 --config=.flake8 .`` from the [root of kaolin](https://gitlab-master.nvidia.com/Toronto_DL_Lab/kaolin-reformat).
+To run flake8 execute ``flake8 --config=.flake8 .`` from the [root of kaolin](https://github.com/NVIDIAGameWorks/kaolin).
 
 On top of that we use prefixes (``packed\_``, ``padded\_``) to indicate that a module / op is specific to a layout, an , all ops of the same purpose for different layouts should be in the same file.
 
